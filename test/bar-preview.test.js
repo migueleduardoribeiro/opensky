@@ -1267,3 +1267,25 @@ test("pointing at the bar shows Settings without moving the microphone", async (
   get("prompt").oninput();
   assert.equal(bar.style.width, "320px");
 });
+
+test("Windows voice survives a missing screen source and reports it on demand", async (t) => {
+  let calls = 0;
+  const { submit, sent, ui, processors } = loadBar({
+    platform: "win32",
+    invoke: async () => ({ rate: 24000, capture: true }),
+    async getDisplayMedia() {
+      calls++;
+      throw Object.assign(Error("No video source"), {
+        name: "NotAllowedError",
+      });
+    },
+  });
+  t.after(() => ui("reset"));
+  await submit();
+  const data = new ArrayBuffer(960);
+  processors[0].port.onmessage({ data });
+  assert.deepEqual(sent, [["audio", data]]);
+  await ui("media", { id: 1, kind: "frame" });
+  assert.equal(calls, 2);
+  assert.equal(sent[1][3], "Opensky couldn’t see the screen.");
+});

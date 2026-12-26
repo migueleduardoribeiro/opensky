@@ -437,7 +437,7 @@ async function startVoice(automatic, trialId) {
       // Cancelling one screen request leaves the microphone running. So does a
       // refusal by Windows. A request that needs the screen asks again, and
       // then says what's wrong or gets a single picture.
-      if (error !== screenCancelled && error.message !== refused) throw error;
+      if (error !== screenCancelled && !error.windowsScreenOpen) throw error;
     }
   }
 }
@@ -581,12 +581,15 @@ function capture() {
       .getDisplayMedia({ video: true, audio: false })
       .catch((cause) => {
         // The source can fail even when Windows already allows sharing.
-        throw Error(
+        const failure = Error(
           prefs?.platform === "win32" && cause?.name === "NotReadableError"
             ? refused
             : "Opensky couldn’t see the screen.",
           { cause },
         );
+        // Only the optional voice warm-up may defer this to the main process.
+        failure.windowsScreenOpen = prefs?.platform === "win32";
+        throw failure;
       });
     if (v !== displayVersion) {
       s.getTracks().forEach((t) => t.stop());
