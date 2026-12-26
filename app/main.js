@@ -1327,6 +1327,7 @@ async function testFrame(signal) {
 setupHandler("testAccess", async (event) => {
   if (!fromBar(event) || !canCheck())
     throw Error("Stop the current task and check again.");
+  if (windows && multiple() && workScreen.automatic) workOn(pointerDisplay());
   const { signal } = guard;
   checkingComputer = true;
   let portalMonitor, portalPointer;
@@ -2191,14 +2192,28 @@ function releaseScreen() {
   stills = false;
   ui("release");
 }
-async function still() {
+async function still(missingOnly = false) {
+  const token = epoch;
   const display = shared();
   const { width, height } = monitorPixels(display);
   const sources = await desktopCapturer.getSources({
     types: ["screen"],
-    thumbnailSize: { width, height },
+    thumbnailSize: missingOnly ? { width: 0, height: 0 } : { width, height },
   });
   if (shared().id !== display.id) throw Error("Display changed. Ask again.");
+  if (token !== epoch || windowOnly.active || capturesOff())
+    throw Error(refused);
+  const { missingMonitor, windowsFrame } = require("./windows-frame");
+  if (windows && missingMonitor(workScreen.all(), sources, display.id)) {
+    const rect = monitorPixels(display);
+    const number = driver.screenNumber(rect);
+    if (number == null) throw Error(refused);
+    const frame = windowsFrame(rect, nativeImage);
+    if (driver.screenNumber(rect) !== number || shared().id !== display.id)
+      throw Error(refused);
+    return frame;
+  }
+  if (missingOnly) throw Error("Opensky couldn’t see the screen.");
   const img = screenSource(sources)?.thumbnail;
   if (!img || img.isEmpty()) throw Error(refused);
   return img;
@@ -2208,13 +2223,23 @@ async function captureMedia(kind, arg) {
   if (kind === "record") return fromStream(kind, arg);
   if (compositor) return part(await capture(), kind, arg);
   if (stills) return part(await still(), kind, arg);
+  const started = epoch;
   try {
     return await fromStream(kind, arg);
   } catch (error) {
-    if (error.message !== refused || windowOnly.active || capturesOff())
+    const missingOnly =
+      windows &&
+      error.message === "Opensky couldn’t see the screen." &&
+      multiple();
+    if (
+      started !== epoch ||
+      (!missingOnly && error.message !== refused) ||
+      windowOnly.active ||
+      capturesOff()
+    )
       throw error;
     const token = epoch;
-    const img = await still();
+    const img = await still(missingOnly);
     if (token === epoch) stills = true;
     return part(img, kind, arg);
   }

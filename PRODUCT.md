@@ -356,6 +356,8 @@ Opensky can only see and click if your computer allows it. Each system does this
 </tr>
 </table>
 
+On Windows with automatic selection, Computer check starts on the display under the pointer. A manual choice stays fixed. If Electron lists other known screens but omits the selected one, Opensky can read a single picture of that monitor through Windows GDI after checking capture settings and the physical monitor bounds. This does not provide a video stream or change one-window sharing.
+
 **Code and tests.** [Computer check](app/diagnostics.js) has [independent probe tests](test/diagnostics.test.js). [permissions.js](app/permissions.js) reads and asks for each permission, and [helper.js](app/helper.js) is the tile you drag. Tests: [onboarding](test/onboarding.test.js), [GNOME](test/gnome.test.js).
 
 ## The bar

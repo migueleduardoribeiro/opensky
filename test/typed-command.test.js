@@ -47,7 +47,7 @@ function loadCommand(t, Client, driver = {}, cursor, options = {}) {
     screen: {
       getCursorScreenPoint: cursor,
       getPrimaryDisplay: () => display,
-      getAllDisplays: () => [display],
+      getAllDisplays: () => [display, ...(options.extraDisplays || [])],
       getDisplayMatching: () => ({
         ...display,
         workArea: display.bounds,
@@ -116,6 +116,11 @@ function loadCommand(t, Client, driver = {}, cursor, options = {}) {
     reviewLevel: () => "all",
     slots: {},
   });
+  if (options.windowsFrame)
+    stub("../app/windows-frame", {
+      ...require("../app/windows-frame"),
+      windowsFrame: options.windowsFrame,
+    });
   if (options.capturesOff)
     stub("../app/windows-capture", { capturesOff: options.capturesOff });
   stub("../app/codex", { Subscription: Client });
@@ -1489,3 +1494,42 @@ test(
     assert.equal(stored(localMachine, version + "\\None", "Value"), undefined);
   },
 );
+
+test("A partial Windows enumeration reads only the missing physical screen and respects denial", async (t) => {
+  const rect = { x: -1250, y: 0, width: 1250, height: 1000 };
+  let off = true,
+    reads = 0;
+  const { bar } = loadCommand(
+    t,
+    class {},
+    {
+      monitorPixels: () => rect,
+      screenNumber: () => 0,
+    },
+    () => ({ x: 0, y: 0 }),
+    {
+      platform: "win32",
+      extraDisplays: [{ id: 2 }],
+      capturesOff: () => off,
+      media: () => ({ error: "Opensky couldn’t see the screen." }),
+      desktopCapturer: {
+        getSources: async () => [{ display_id: "2", id: "screen:4:0" }],
+      },
+      windowsFrame: (bounds) => {
+        assert.deepEqual(bounds, rect);
+        reads++;
+        return { getSize: () => rect, toJPEG: () => Buffer.from("primary") };
+      },
+    },
+  );
+  await assert.rejects(bar.take("frame"), /see the screen/);
+  assert.equal(reads, 0);
+  off = false;
+  assert.equal(
+    await bar.take("frame"),
+    "data:image/jpeg;base64," + Buffer.from("primary").toString("base64"),
+  );
+  off = true;
+  await assert.rejects(bar.take("frame"), /see the screen/);
+  assert.equal(reads, 1);
+});
