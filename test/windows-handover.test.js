@@ -490,6 +490,20 @@ test("a connection that drops while Opensky looks for a late result keeps the an
   assert.deepEqual(ends(desk), ["done"]);
 });
 
+test("a model confirmation carries its inline formatting to the bar", async (t) => {
+  const desk = working(t);
+  const client = desk.api.localVoice();
+  await desk.api.look();
+  await desk.api.act([{ ...click, action: "double_click" }]);
+  await desk.api.look();
+  desk.api.busy = true;
+  desk.later(500, () => desk.frame++);
+  await client.done("**Done**");
+  assert.deepEqual(desk.ended, [
+    { kind: "done", text: "**Done**", formatted: true },
+  ]);
+});
+
 test("voice doesn’t start listening on a connection that just dropped", async (t) => {
   const desk = desktop(t);
   const client = desk.api.liveVideo();

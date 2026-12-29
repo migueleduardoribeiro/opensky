@@ -1536,3 +1536,22 @@ test("pointing at the bar shows Settings without moving the microphone", async (
   get("prompt").oninput();
   assert.equal(bar.style.width, "320px");
 });
+
+test("a model confirmation formats bold safely while local text stays literal", async () => {
+  const { get, ui, text } = loadBar();
+  await ui("end", {
+    kind: "done",
+    text: "Feito: **15** e **6 cliques** <img>",
+    formatted: true,
+  });
+  assert.deepEqual(
+    [...get("words").children].map((part) =>
+      typeof part === "string" ? part : [part.localName, ...part.children],
+    ),
+    ["Feito: ", ["b", "15"], " e ", ["b", "6 cliques"], " <img>"],
+  );
+  assert.equal(text("live"), "Feito: 15 e 6 cliques <img>");
+  await ui("end", { kind: "done", text: "Arquivo **15**" });
+  assert.equal(get("words").textContent, "Arquivo **15**");
+  assert.equal(text("live"), "Arquivo **15**");
+});

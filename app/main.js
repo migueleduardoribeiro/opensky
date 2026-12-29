@@ -321,7 +321,7 @@ const status = (text) => {
   ui("status", text);
 };
 // Show how a request ended: “done”, “reply”, “paused”, “missed” or “notice”.
-function end(kind, data) {
+function end(kind, data, formatted = false) {
   // On a desktop that Opensky doesn't support, its own dialogs look like the
   // person taking over. Carrying on would only bring back the same dialog.
   if (
@@ -339,6 +339,7 @@ function end(kind, data) {
   ui("end", {
     kind,
     ...(kind === "notice" ? { notice: data } : { text: data }),
+    ...(kind === "done" && formatted ? { formatted: true } : {}),
   });
   // The practice in setup moves on when a request has worked.
   setup?.ended(kind);
@@ -2014,7 +2015,7 @@ function listeningTip() {
 // Ran without the AI.
 const ranHere = (request) =>
   !!request && (request.number !== undefined || isWorkflow(request.text));
-function finish(message, kind = "done") {
+function finish(message, kind = "done", formatted = false) {
   clearThinkingBar();
   const here =
     lesson || request === null || (!request && voice) || ranHere(request);
@@ -2067,7 +2068,7 @@ function finish(message, kind = "done") {
   placed = undefined;
   busy = waiting = false;
   if (holding === "interrupted") holding = "clicked";
-  end(kind, message);
+  end(kind, message, formatted);
   ui("busy", false);
   if (!voice) {
     if (!numbers.active) globalShortcut.unregister("Escape");
@@ -3464,6 +3465,7 @@ function connect() {
           acted && message.length <= 48 && !/[\n?]|^Paused\b/.test(message)
             ? "done"
             : "reply",
+          /\*\*[^*\n]+\*\*/.test(message),
         );
       // A workflow stopped at the step it couldn't confirm. That stays so.
       if (!guard.uncertain || lesson || ranHere(request)) return end();

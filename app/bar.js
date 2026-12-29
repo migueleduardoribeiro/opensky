@@ -15,6 +15,7 @@ let prefs,
   // voice session that is starting here.
   mode = "idle",
   said = "",
+  formattedDone = false,
   hint = "",
   over = false,
   voice = false,
@@ -51,7 +52,10 @@ function wantedWidth() {
     400,
     Math.max(
       220,
-      Math.ceil(measure.measureText(said || hint).width) + (extra[mode] || 118),
+      Math.ceil(
+        measure.measureText(formattedDone ? withoutBold(said) : said || hint)
+          .width,
+      ) + (extra[mode] || 118),
     ),
   );
 }
@@ -113,7 +117,9 @@ function refresh() {
   closeReply.title = tr("Close");
   closeReply.setAttribute("aria-label", closeReply.title);
   $("words").hidden = idle || (mode === "listening" && !said);
-  $("words").textContent = said;
+  if (formattedDone) {
+    $("words").replaceChildren(...inline(said, false));
+  } else $("words").textContent = said;
   $("rec").hidden = !recording;
   $("wave").hidden = mode !== "listening";
   $("gear").hidden = !idle || !!prefs?.wayland;
@@ -148,14 +154,21 @@ function refresh() {
     input.focus();
   fit();
 }
-function show(next, text = "") {
+function show(next, text = "", formatted = false) {
   clearTimeout(doneTimer);
   clearInterval(recordTimer);
   mode = next;
   said = text;
+  formattedDone = next === "done" && formatted;
   hint = "";
   if (!["idle", "listening"].includes(next)) closeSheet();
-  announce(next === "listening" ? tr("Listening") : text);
+  announce(
+    next === "listening"
+      ? tr("Listening")
+      : formattedDone
+        ? withoutBold(text)
+        : text,
+  );
   refresh();
 }
 let updateRequest,
@@ -186,14 +199,18 @@ function openSheet(kind, ...nodes) {
 }
 
 // Replies are data. Only bold, lists and web addresses get any formatting.
-function inline(text) {
+function inline(text, links = true) {
   return text
-    .split(/(\*\*[^*\n]+\*\*|https:\/\/[^\s<>"”)\]]+[^\s<>"”)\].,;:!?])/)
+    .split(
+      links
+        ? /(\*\*[^*\n]+\*\*|https:\/\/[^\s<>"”)\]]+[^\s<>"”)\].,;:!?])/
+        : /(\*\*[^*\n]+\*\*)/,
+    )
     .filter(Boolean)
     .map((part) =>
       part.startsWith("**") && part.endsWith("**") && part.length > 4
         ? h("b", null, part.slice(2, -2))
-        : part.startsWith("https://")
+        : links && part.startsWith("https://")
           ? h(
               "a",
               {
@@ -208,10 +225,9 @@ function inline(text) {
     );
 }
 // The same marks would only be noise to a screen reader.
+const withoutBold = (text) => text.replace(/\*\*([^*\n]+)\*\*/g, "$1");
 const withoutMarks = (text) =>
-  text
-    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
-    .replace(/^[^\S\n]*#{1,6}[^\S\n]+/gm, "");
+  withoutBold(text).replace(/^[^\S\n]*#{1,6}[^\S\n]+/gm, "");
 function reply(text) {
   const node = h(".reply", {
     role: "region",
@@ -323,7 +339,7 @@ function fail(e) {
     right: { label: tr("OK"), act: "dismiss" },
   });
 }
-function finish({ kind, text, notice: problem }) {
+function finish({ kind, text, formatted, notice: problem }) {
   clearTimeout(startErrorTimer);
   if (kind === "notice") return notice(problem);
   if (kind === "paused") return show("paused", text);
@@ -342,7 +358,7 @@ function finish({ kind, text, notice: problem }) {
     showReply(text);
     return announce(withoutMarks(text));
   }
-  show("done", text);
+  show("done", text, kind === "done" && formatted);
   doneTimer = setTimeout(() => {
     if (mode === "done") show(voice ? "listening" : "idle");
   }, 2000);
