@@ -946,7 +946,7 @@ On X11 it sends a picture of all your displays, not only the main one. There’s
 
 ## Settings
 
-Settings open inside the bar, one page at a time. If you move the bar to a shorter screen, open pages and replies adjust to fit. You can scroll to the last row and **Back** takes you to the row you left. If the screen size changes, only the list scrolls to keep that row in view. The command bar stays in reach. With Reduce Motion on, the new page appears in place immediately. There’s no Save button, except for your instructions. Changes count right away.
+Settings open inside the bar, one page at a time. If you move the bar to a shorter screen, open pages and replies adjust to fit. You can scroll to the last row and **Back** takes you to the row you left. If the screen size changes, only the list scrolls to keep that row in view. The command bar stays in reach. With Reduce Motion on, the new page appears in place immediately. There’s no Save button, except for your instructions and memories. Changes count right away.
 
 | Page | What you can change | Starts as |
 | --- | --- | --- |
@@ -958,6 +958,7 @@ Settings open inside the bar, one page at a time. If you move the bar to a short
 | **Show Opensky in** | Menu bar or tray, Dock or taskbar, or both | Both |
 | **Open at login** | Whether it starts with your computer | Off |
 | **More → What you can say** | Nothing. It’s a list to try | |
+| **More → Memories** | Review a preference, edit or delete it, or pause its use across connections | On, empty |
 | **More → Instructions** | Up to 3,000 characters that go with every request | Empty |
 | **More → Screen to share until you quit** | Which display Opensky sees, marks and records on Mac, Windows or X11 with multiple displays | The screen I’m using |
 | **More → One window only** | Limit typed requests to one window on Mac, Windows or X11. Open the bar with the shortcut from that window and type `use this window` | Off |
@@ -977,6 +978,27 @@ Settings open inside the bar, one page at a time. If you move the bar to a short
 | **SET-4** | Anything that changes who gets your voice, screen or words says so on the same page. |
 | **SET-5** | An update never changes something you chose, unless it tells you. |
 | **SET-6** | One window only remembers the restriction across restarts. Each new selection needs a typed command and a unique native window. Stop forgets the selection. A missing or ambiguous source, a move or a change of focus cannot authorize a display or another window. |
+| **SET-7** | Only a separate manual review can save, change, delete, pause or resume a memory. Stop, closing the review or cancelling discards the proposal. |
+| **SET-8** | Active memories travel with requests to the selected AI. Changing one ends the old session. Pausing keeps the list on this computer. |
+
+### Memories
+
+Ask “Remember to open the YouTube homepage unless I ask for a particular video.” Check the proposed text, edit it if needed and choose **Save memory**. A voice in a video can trigger a suggestion. Only approve text you want the AI to use. A saved preference guides the AI and cannot guarantee a particular action.
+
+**Settings → More → Memories** holds up to 20 preferences, each up to 300 characters and together up to 3,000. Instructions have their own limit. Don’t store passwords. All active items are included in supported requests, including after you switch AI. Pausing or deleting an item cannot recall text already sent.
+
+For on-device vision, Ollama and LM Studio, use Settings to make changes. MiniCPM does not use memories. Other connections need a model that supports structured desktop calls to suggest changes. Use Settings if the model cannot suggest a change.
+
+<img src="design/screens/memory-review-cancelled.jpg" width="280" alt="memory review cancelled">
+<img src="design/screens/memory-review-create.jpg" width="280" alt="memory review create">
+<img src="design/screens/memory-review-delete.jpg" width="280" alt="memory review delete">
+<img src="design/screens/memory-review-failed.jpg" width="280" alt="memory review failed">
+<img src="design/screens/memory-review-update.jpg" width="280" alt="memory review update">
+<img src="design/screens/settings-memories-empty.jpg" width="280" alt="settings memories empty">
+<img src="design/screens/settings-memories-paused.jpg" width="280" alt="settings memories paused">
+<img src="design/screens/settings-memories.jpg" width="280" alt="settings memories">
+<img src="design/screens/settings-memory-edit.jpg" width="280" alt="settings memory edit">
+<img src="design/screens/settings-memory-limit.jpg" width="280" alt="settings memory limit">
 
 ### Screens
 
@@ -1179,7 +1201,7 @@ Opensky keeps these in its own folder.
 
 | File | What’s in it |
 | --- | --- |
-| `preferences.json` | Your settings and instructions as plain text, and your keys, encrypted. Changes are written to a private temporary file in the same folder, and flushed to the disk, before replacing the saved copy. A failed write or a power cut leaves the previous or the new settings intact. |
+| `preferences.json` | Your settings, instructions and approved memories as plain text, and your keys, encrypted. Changes are written to a private temporary file in the same folder, and flushed to the disk, before replacing the saved copy. A failed write or a power cut leaves the previous or the new settings intact. |
 | `workflows.json` | Your workflows, as plain text |
 | `models/` | The private AI, if you downloaded it |
 | `connector/` | Codex and its desktop tool host for ChatGPT. If an older copy lacks the host, choose ChatGPT in setup to add it from the verified package. |

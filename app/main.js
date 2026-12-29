@@ -168,7 +168,7 @@ const {
   leftText,
   smallChange,
   movement,
-  reviewing,
+  reviewing: desktopReviewing,
   reviewCount,
 } = require("./controls/review");
 const { paste } = require("./paste");
@@ -880,6 +880,115 @@ function tellNews() {
 async function checkForUpdates() {
   await updates.check();
 }
+const { createMemoryStore, memoryContext } = require("./memories");
+const { memoryProposals } = require("./memory-proposal");
+const { reviewMemory } = require("./memory-review");
+let memoryStore, proposals;
+const reviewing = () => desktopReviewing() || !!proposals?.pending();
+function memoryPanel({ change, previous, failed, invalid }, signal) {
+  const deleting = change.op === "delete",
+    toggle = change.op === "toggle";
+  return reviewMemory(
+    { BrowserWindow, ipcMain },
+    {
+      locale,
+      platform: process.platform,
+      previous,
+      text: change.text,
+      retry: failed && !invalid ? tr("Review again") : "",
+      failure: failed
+        ? invalid
+          ? tr("Couldn’t save the change. Check the text and memory limits.")
+          : tr("Couldn’t save your change. Your memories are unchanged.")
+        : "",
+      title: toggle
+        ? change.enabled
+          ? tr("Use memories?")
+          : tr("Pause memories?")
+        : deleting
+          ? tr("Delete this memory?")
+          : previous
+            ? tr("Update this memory?")
+            : tr("Save this memory?"),
+      before: deleting ? tr("Saved memory") : tr("Current memory"),
+      after: tr("New memory"),
+      cancel: tr("Cancel"),
+      allow: toggle
+        ? change.enabled
+          ? tr("Use memories")
+          : tr("Pause")
+        : deleting
+          ? tr("Delete memory")
+          : tr("Save memory"),
+      details: deleting
+        ? tr("This removes the text from this computer.")
+        : toggle && !change.enabled
+          ? tr("Your memories stay saved on this computer.")
+          : provider() === "minicpm"
+            ? tr(
+                "MiniCPM does not use memories. Text is stored unencrypted here and shared with supported connections when enabled.",
+              )
+            : tr(
+                "The text is stored unencrypted on this computer and sent to {service} with your requests while memories are on.",
+                { service: tr(serviceName(provider())) },
+              ),
+    },
+    signal,
+  );
+}
+function loadMemories() {
+  try {
+    memoryStore = createMemoryStore({
+      initialState: config.memories,
+      write: (memories) => write({ ...config, memories }),
+    });
+    proposals = memoryProposals(memoryStore, memoryPanel);
+  } catch {
+    // Leave an unrecognized profile intact, without sending its contents.
+    console.warn("Memories unavailable.");
+  }
+}
+async function requestMemory(change, client) {
+  if (
+    !proposals ||
+    reviewing() ||
+    executing !== undefined ||
+    lesson ||
+    (client && (client !== live || request?.readOnly)) ||
+    (!client && (busy || voice))
+  )
+    throw Error(tr("Try again when Opensky is idle."));
+  const token = epoch;
+  const current = () => token === epoch && (!client || client === live);
+  let saved = false,
+    failed = false;
+  try {
+    saved = await proposals.ask(change, current, !client);
+  } catch {
+    failed = true;
+  }
+  if (!current()) return false;
+  if (saved || client) {
+    request = undefined;
+    stop();
+    if (saved) refreshSettings();
+  }
+  const error = tr(
+    "Couldn’t save the change. Check the text and memory limits.",
+  );
+  if (client)
+    end(
+      "reply",
+      failed ? error : saved ? tr("Memory updated.") : tr("Memory unchanged."),
+    );
+  else if (failed) throw Error(error);
+  return saved;
+}
+setupHandler("memoryRequest", async (event, change) => {
+  if (!fromBar(event)) throw Error("Unknown window.");
+  const saved = await requestMemory(change);
+  return { saved, memories: memoryStore.snapshot().state };
+});
 function write(next) {
   // A full disk or a power cut must not cost anyone their keys or approvals.
   saveFile(configPath, JSON.stringify(next));
@@ -948,6 +1057,7 @@ function settings() {
     ...chatHearing(),
     language: languageCode(config.language),
     languages: languageCatalog(),
+    memories: memoryStore?.snapshot().state ?? null,
     preferences: config.preferences || "",
     slow: !!config.slow,
     reviewMode: reviewMode(),
@@ -1970,6 +2080,7 @@ function cancel({ keepWarm = true } = {}) {
   guard.reset(numbers.active, { keepWarm });
   disarm();
   voiceHandoff = undefined;
+  proposals?.cancel();
   epoch++;
   placed = undefined;
   ui("cancel");
@@ -3373,6 +3484,11 @@ function connect() {
     audioEnabled: !!config.routerAudio,
     localVoice: mode === "chatgpt" && !!config.localVoice,
     language: languageCode(config.language),
+    memories: !!memoryStore?.snapshot().state.enabled,
+    memoryContext: memoryStore
+      ? memoryContext(memoryStore.snapshot().state)
+      : "",
+    proposeMemory: (change) => requestMemory(change, client),
     preferences: [
       languageInstructions(config.language),
       config.preferences,
@@ -4284,6 +4400,7 @@ function cleanup() {
   browser.close();
   numbers.clear();
   guard.reset();
+  proposals?.cancel();
   epoch++;
   disarm();
   stopActiveWatch?.();
@@ -4342,6 +4459,7 @@ else
         console.warn("Could not read preferences. Using defaults.");
       }
     }
+    if (!waylandOnly) loadMemories();
     packagedWhisper();
     useConnectorFolder(path.join(app.getPath("userData"), "connector"));
     // Voice works with every model here. Keep the choice of anyone who made one.
