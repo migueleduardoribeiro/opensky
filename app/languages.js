@@ -73,6 +73,18 @@ function shortcutLanguage(id) {
 function withoutTrailingPunctuation(text) {
   return text.replace(/[。.!！?？؟۔।።]+$/u, "");
 }
+const completionWords = new Set([
+  ...Object.values(phrases).map(({ done }) => done.toLowerCase()),
+  "all done",
+  "completed",
+  "opened it",
+  "feito",
+]);
+function completionAcknowledgement(text) {
+  const unpunctuated = (words) => words.replace(/[。.!！۔।።]+$/u, "");
+  const words = unpunctuated(text.trim()).replace(/^\*\*([^*\n]+)\*\*$/, "$1");
+  return completionWords.has(unpunctuated(words).toLowerCase());
+}
 // Workflows also accept these prefixes but their values are case-sensitive.
 // Whisper can write the greeting as a sentence, such as “Hey Opensky. Scroll down.”
 function withoutCommandPrefix(input) {
@@ -183,6 +195,7 @@ module.exports = {
   spoken,
   withoutCommandPrefix,
   withoutTrailingPunctuation,
+  completionAcknowledgement,
   spokenStop,
   quickCommand,
 };

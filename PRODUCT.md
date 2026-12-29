@@ -372,8 +372,8 @@ Press <kbd>Ctrl</kbd> + <kbd>Space</kbd> (<kbd>⌃</kbd> <kbd>Space</kbd> on a M
 | Asking | The next step could cost you something | You answer, or 24 seconds pass |
 | Paused | You typed, or opened the bar, while it worked | **Carry on** or Stop. <kbd>Enter</kbd> in the empty bar carries on too. To ask for something else, type it or open the bar again |
 | Recording | You asked it to record the screen | Time’s up or Stop |
-| Done | It worked and there’s nothing to add | 2 seconds later |
-| Reply | There’s an answer to read | You ask something else or choose **Close** to clear the finished reply and hide the bar |
+| Done | You get a completion status, such as “Done” or “Saved to Videos” | 2 seconds later |
+| Reply | There’s an answer to read, even a single number after an action | You ask something else or choose **Close** to clear the finished reply and hide the bar |
 
 ### Rules
 

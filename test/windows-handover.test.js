@@ -2103,6 +2103,35 @@ test("a final double-click needs a visible result before reporting success", asy
   }
 });
 
+test("short answers after an action stay in the reply sheet", async (t) => {
+  for (const [message, kind, request] of [
+    ["O número na memória é **15**.", "reply"],
+    ["Feito: **6 cliques**, na ordem solicitada.", "reply"],
+    ["15", "reply"],
+    ["Yes.", "reply"],
+    ["Done?", "reply"],
+    ["Done.", "done"],
+    ["Feito!", "done"],
+    ["Erledigt.", "done"],
+    ["**Done**", "done"],
+    ["Done · click", "done", "click"],
+    ["Done · click?", "reply", "click?"],
+  ]) {
+    await t.test(message, async (t) => {
+      const desk = working(t);
+      const client = desk.api.localVoice();
+      if (request) client.workflow(request);
+      desk.onClick = () => desk.frame++;
+      await desk.api.look();
+      await desk.api.act([click]);
+      await client.done(message);
+      assert.deepEqual(desk.sent, [["click"]]);
+      assert.deepEqual(ends(desk), [kind]);
+      assert.equal(desk.ended[0].text, message);
+    });
+  }
+});
+
 test("a result can show while the AI is already answering", async (t) => {
   for (const [step, shows, outcome] of [
     [{ ...click, action: "double_click" }, 900, "done"],

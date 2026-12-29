@@ -51,6 +51,7 @@ const { promisify } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
 const { setDefaultAutoSelectFamilyAttemptTimeout } = require("node:net");
 const {
+  completionAcknowledgement,
   languageCatalog,
   languageCode,
   languageInstructions,
@@ -3457,11 +3458,18 @@ function connect() {
       // It ended without a word although a step is still missing.
       if (guard.unfinished && /^done[.!]?$/i.test(message))
         return stop("Paused · The target changed. Ask again.");
-      // After doing something, a few words are enough. An answer stays open.
+      // Keep answers to read, even when the AI only has a number to give.
+      const localStatus =
+        (request &&
+          message === "Done · " + request.text &&
+          message.length <= 48 &&
+          !/[\r\n?]/.test(message)) ||
+        message === tr("Screenshot copied") ||
+        message === tr(mac ? "Saved to Movies" : "Saved to Videos");
       const end = () =>
         finish(
           tr(message),
-          acted && message.length <= 48 && !/[\n?]|^Paused\b/.test(message)
+          acted && (localStatus || completionAcknowledgement(message))
             ? "done"
             : "reply",
         );
