@@ -383,3 +383,23 @@ test("the verified Windows Calculator used last can be reused", async (t) => {
     assert.equal(open.size, 0);
   }
 });
+test("the next program may come forward without any key or click", () => {
+  const permitted = [];
+  calls.AllowSetForegroundWindow = (program) => {
+    // Windows only listens to the program that the last input came from.
+    assert.equal(sent.length, 1);
+    permitted.push(program);
+    return 1;
+  };
+  try {
+    driver.letForward();
+  } finally {
+    delete calls.AllowSetForegroundWindow;
+  }
+  // An empty mouse event neither moves nor presses anything.
+  assert.deepEqual(sent, [Buffer.alloc(40)]);
+  assert.deepEqual(permitted, [0xffffffff]);
+  // An app with more rights in front drops it. Opening still goes on.
+  front = 12;
+  assert.doesNotThrow(() => driver.letForward());
+});

@@ -2623,6 +2623,7 @@ function restPointer() {
   pointerTimer = setTimeout(clearOverlay, 900);
 }
 async function openProgram(name) {
+  if (windows) driver.letForward();
   if (folders.includes(name)) {
     const error = await shell.openPath(app.getPath(name));
     if (error) throw Error("Could not open the " + name + " folder.");

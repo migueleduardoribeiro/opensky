@@ -37,6 +37,7 @@ function desktop(platform, client, extra = {}, wait = async () => {}, app) {
       active: () => state.focus,
       cursorPixels: () => ({ x: state.x, y: 500 }),
       monitorPixels: (bounds) => bounds,
+      letForward() {},
     }),
     ...(platform === "linux" && { keyboardTarget: async () => state.focus }),
   };
@@ -1807,6 +1808,30 @@ test("Enter in a Mac program without an ID is asked about, since it could be a t
   }
 });
 
+test("on Windows, an app may come forward before it is opened", async () => {
+  // Windows keeps a program behind the window somebody has just used, unless
+  // the one that starts it asks first.
+  const desk = desktop("win32");
+  const order = [];
+  desk.driver.letForward = () => order.push("ask");
+  desk.driver.reuseCalculator = () => null;
+  desk.onLaunch = (program) => {
+    order.push(program);
+    desk.focus = program;
+  };
+  for (const text of ["notepad", "calculator"]) {
+    await desk.act([{ action: "open", text }]);
+    await desk.act([{ action: "open", text }], true);
+  }
+  assert.deepEqual(
+    order,
+    ["notepad.exe", "notepad.exe", "calc.exe", "calc.exe"].flatMap(
+      (program) => ["ask", program],
+    ),
+  );
+  assert.deepEqual(desk.keys, []);
+  assert.deepEqual(desk.clicks, []);
+});
 test("a calculation reuses Calculator and discards keys planned for an empty display", async () => {
   const desk = desktop("win32");
   let calls = 0;

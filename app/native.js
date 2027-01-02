@@ -144,6 +144,7 @@ function windows() {
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
+  const permit = lib.func("int AllowSetForegroundWindow(uint32_t)");
   const highest = lib.func("void *GetTopWindow(void *)");
   const below = lib.func("void *GetWindow(void *, uint32_t)");
   const long = lib.func("int32_t GetWindowLongW(void *, int)");
@@ -308,6 +309,9 @@ function windows() {
     );
     if (!send(1, b, 40)) throw Error(blocked);
   }
+  // Windows lets a program bring a window forward if the last input came
+  // from it. An empty mouse event neither moves nor presses anything.
+  const claim = () => send(1, Buffer.alloc(40), 40);
   // Window titles are untrusted. Only the installed Calculator package
   // counts, never a window named Calculator or a similarly named program.
   let family, inside;
@@ -346,6 +350,13 @@ function windows() {
   return {
     active,
     focus,
+    // Right after a click or a key in another window, Windows keeps a program
+    // that Opensky starts behind it. The next one may come forward, until the
+    // person clicks or types again.
+    letForward() {
+      claim();
+      permit(0xffffffff /* any program */);
+    },
     async reuseCalculator(signal) {
       const changed = "Paused · The target changed. Ask again.";
       signal.throwIfAborted();
@@ -367,9 +378,7 @@ function windows() {
       if (calculator(candidate) !== pid || active() !== start)
         throw Error(changed);
       if (start !== candidate) {
-        // Windows lets a program bring a window forward if the last input came
-        // from it. An empty mouse event neither moves nor presses anything.
-        send(1, Buffer.alloc(40), 40);
+        claim();
         focus(candidate);
         // It can take Windows a moment.
         for (let i = 0; i < 15 && active() !== candidate; i++)
