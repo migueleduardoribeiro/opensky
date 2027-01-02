@@ -383,3 +383,47 @@ test("the verified Windows Calculator used last can be reused", async (t) => {
     assert.equal(open.size, 0);
   }
 });
+test("only an ordinary text box says where its caret is", () => {
+  let name = "RichEditD2DPT",
+    answers = 1,
+    place = 0x50005;
+  let style = 0x50200000;
+  const { GetClassNameW, GetGUIThreadInfo } = calls;
+  Object.assign(calls, {
+    GetGUIThreadInfo(thread, state) {
+      state.writeBigUInt64LE(11n, 16);
+      return 1;
+    },
+    GetClassNameW: (window, out) => out.write(name, "utf16le") / 2,
+    GetWindowLongW: (window, what) => what === -16 && style,
+    SendMessageTimeoutW(window, message, first, second, flags, ms, out) {
+      // It asks for the caret only, never for the text.
+      assert.deepEqual([window, message, first, second], [11n, 0xb0, 0, 0]);
+      assert(ms <= 50);
+      out.writeUInt32LE(place);
+      return answers;
+    },
+  });
+  try {
+    for (name of ["Edit", "RichEditD2DPT", "WindowsForms10.EDIT.app.0.1"])
+      assert.equal(driver.caret(), 0x50005, name);
+    answers = 0;
+    assert.equal(driver.caret(), null);
+    answers = 1;
+    // Windows doesn't say it this far into a text.
+    place = 0xffffffff;
+    assert.equal(driver.caret(), undefined);
+    place = 1;
+    for (style of [0x50000800, 0x50002000])
+      assert.equal(driver.caret(), undefined);
+    style = 0x50000000;
+    assert.equal(driver.caret(), 1);
+    for (name of ["Chrome_WidgetWin_1", "Notepad", "Editor", "Credit"])
+      assert.equal(driver.caret(), undefined, name);
+  } finally {
+    Object.assign(calls, { GetClassNameW, GetGUIThreadInfo });
+    delete calls.SendMessageTimeoutW;
+    delete calls.GetWindowLongW;
+  }
+  assert.deepEqual(sent, []);
+});
