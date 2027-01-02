@@ -631,6 +631,8 @@ On a Mac and on Windows, Opensky has its own blue pointer, so you can see where 
 
 On Mac and Windows, a built-in command such as “double click” uses the place you’re pointing at. If it has to wait for you to let go of a mouse button and your pointer ends up somewhere else, Opensky pauses without clicking either place. You can ask again at the new spot.
 
+On X11 and Hyprland, pressing **Stop** during a double click lets the mouse button come back up and prevents a second click that hasn't started yet.
+
 If Windows can’t tell Opensky where the mouse is before a click, Opensky stops. If Windows won’t let it read or move the mouse when putting it back, Opensky leaves the mouse where it is. It keeps the result of the click and never repeats it.
 
 On Windows, the pointer tip, label and click use the same physical pixel, even at 150% scaling. If you’ve swapped the mouse buttons in Windows, a click is still an ordinary click. A change of display interrupts the action. Every key includes its scan code, so browser apps, games and remote desktops can tell which key it is on press and release. The code follows the keyboard language of the box that gets the key, which can differ from its window’s, as in Notepad. A sign pressed on its own, such as / to search a page, uses the keys that type it there, such as Shift + 7 on a German keyboard. If none do, it’s the usual key. Browsers and apps built like one drop a line break that’s sent as a character, so there Opensky presses Shift and Return for it. Return alone could send a message before the rest of it is typed.

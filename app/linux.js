@@ -545,24 +545,23 @@ function linux(env = process.env, exec = run, keys = spareKeys({ env })) {
       supported();
       // Ctrl and Shift may still be down after keyboard approval. Let xdotool
       // clear them for each input, including wheel events and plain text.
-      if (hypr) {
-        // Let each press and release finish, but Stop can cancel the next one.
-        for (let i = 0; i < count; i++) {
-          signal?.throwIfAborted();
-          await exec("wlrctl", ["pointer", "click", button]);
-        }
-      } else
-        // xdotool also waits after the last click, 100 ms unless told otherwise.
-        // A key the person presses meanwhile looks as if it came before the
-        // click, and the text that follows would go wherever that key led.
-        await exec("xdotool", [
-          "click",
-          "--clearmodifiers",
-          "--repeat",
-          String(count),
-          ...(count === 1 ? ["--delay", "12"] : []),
-          button === "right" ? "3" : "1",
-        ]);
+      // Let each press and release finish, but Stop can cancel the next one.
+      for (let i = 0; i < count; i++) {
+        signal?.throwIfAborted();
+        if (hypr) await exec("wlrctl", ["pointer", "click", button]);
+        else
+          // Leave the usual gap between clicks. A long wait after the last
+          // one would make a key pressed afterwards look like a takeover.
+          await exec("xdotool", [
+            "click",
+            "--clearmodifiers",
+            "--repeat",
+            "1",
+            "--delay",
+            i + 1 < count ? "100" : "12",
+            button === "right" ? "3" : "1",
+          ]);
+      }
     },
     async scroll(dy, signal, check) {
       supported();
