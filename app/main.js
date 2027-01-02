@@ -3243,7 +3243,9 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (!localOnly) await check();
       signal.throwIfAborted();
       // A calculation can start from an earlier result. If Calculator
-      // already exists, never type keys intended for a blank window.
+      // already exists, never type keys intended for a blank window. In a live
+      // conversation, only the client knows the words.
+      const asked = (request?.text ?? live?.words ?? "").trim();
       if (
         windows &&
         s.text === "calculator" &&
@@ -3253,9 +3255,9 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         !guard.concurrent &&
         (localOnly ||
           (/^(?:open (?:the )?calculator\b|calculate\b|what(?: is|’s|'s) [0-9])/i.test(
-            request?.text ?? "",
+            asked,
           ) &&
-            !/\b(?:new|another|second|separate|fresh)\b/i.test(request.text)))
+            !/\b(?:new|another|second|separate|fresh)\b/i.test(asked)))
       ) {
         checkCapture?.();
         const existing = await driver.reuseCalculator(signal);

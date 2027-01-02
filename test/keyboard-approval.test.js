@@ -1850,6 +1850,29 @@ test("a calculation reuses Calculator and discards keys planned for an empty dis
   assert.deepEqual(desk.keys, []);
   assert.equal(desk.focus, "calculator");
 });
+test("a live conversation also brings Calculator back", async () => {
+  // Nobody typed a request there. Google sends the words, with a space first.
+  for (const [words, launches] of [
+    [" Open Calculator and add 2 and 3.", 0],
+    [" Open another Calculator.", 1],
+    [undefined, 1],
+  ]) {
+    const desk = desktop("win32", { words });
+    let reused = 0,
+      launched = 0;
+    desk.driver.reuseCalculator = () => {
+      reused++;
+      return (desk.focus = "calculator");
+    };
+    desk.onLaunch = () => {
+      launched++;
+      desk.focus = "new window";
+    };
+    await desk.act([{ action: "open", text: "calculator" }, press]);
+    assert.deepEqual([reused, launched], [1 - launches, launches], words);
+    if (!launches) assert.deepEqual(desk.keys, [], words);
+  }
+});
 test("an explicit request for another Calculator window still launches one", async () => {
   const desk = desktop("win32");
   const launched = [];

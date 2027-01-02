@@ -1014,6 +1014,7 @@ test("Google transcript fragments constrain the call like one transcript", async
     await flush();
     for (const text of fragments)
       ws.message({ serverContent: { inputTranscription: { text } } });
+    assert.equal(bot.words, fragments.join(""));
     ws.message({
       toolCall: {
         functionCalls: [{ id: "call", name: "desktop", args: { steps } }],
