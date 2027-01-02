@@ -360,12 +360,42 @@ test("X11 keeps approval modifiers out of clicks and wheel events", async () => 
   await driver.scroll(100);
   await driver.scroll(0);
   assert.deepEqual(calls, [
-    ["click", "--clearmodifiers", "--repeat", "2", "1"],
+    ["click", "--clearmodifiers", "--repeat", "1", "--delay", "100", "1"],
+    ["click", "--clearmodifiers", "--repeat", "1", "--delay", "12", "1"],
     ["click", "--clearmodifiers", "--repeat", "1", "--delay", "12", "3"],
     ["click", "--clearmodifiers", "--repeat", "3", "--delay", "12", "4"],
     ["click", "--clearmodifiers", "--repeat", "1", "--delay", "12", "5"],
   ]);
 });
+test("X11 lets a click finish but Stop prevents the next one", async () => {
+  const controller = new AbortController();
+  const calls = [];
+  const driver = linux({}, async (file, args, stdin, signal) => {
+    // Don't kill the helper between pressing and releasing the button.
+    assert.equal(signal, undefined);
+    calls.push([file, ...args]);
+    controller.abort();
+  });
+  await assert.rejects(driver.click({}, "left", 2, controller.signal), {
+    name: "AbortError",
+  });
+  await assert.rejects(driver.click({}, "right", 1, controller.signal), {
+    name: "AbortError",
+  });
+  assert.deepEqual(calls, [
+    [
+      "xdotool",
+      "click",
+      "--clearmodifiers",
+      "--repeat",
+      "1",
+      "--delay",
+      "100",
+      "1",
+    ],
+  ]);
+});
+
 test("X11 never starts a cancelled shortcut or retries a failed key", async () => {
   const driver = linux({}, assert.fail);
   await assert.rejects(driver.press("alt+tab", AbortSignal.abort()), /aborted/);

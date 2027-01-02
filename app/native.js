@@ -622,6 +622,21 @@ function windows() {
       ask(6 /* SETOPENSTATUS */, 0);
       return () => ask(6, 1);
     },
+    // Where the next character goes in an ordinary text box. Undefined in any
+    // other, or too far into a text for Windows to say. Null while the app is
+    // busy. This never reads the text.
+    caret() {
+      const window = focused();
+      if (!window || !/(?:^|\.)(?:edit\b|richedit)/i.test(className(window)))
+        return;
+      // A box that is read-only or only takes numbers can ignore a character.
+      if (long(window, -16) & 0x2800) return;
+      const answer = Buffer.alloc(8);
+      // EM_GETSEL. Don't wait long for an app that hangs.
+      if (!message(window, 0xb0, 0, 0, 2, 50, answer)) return null;
+      const place = answer.readUInt32LE();
+      return place === 0xffffffff ? undefined : place;
+    },
     type(value) {
       for (let i = 0; i < value.length; i++)
         // Browsers and apps built like one ignore this character. Return alone

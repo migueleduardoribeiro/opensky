@@ -1856,11 +1856,23 @@ test("Small looks again for the pause before a “stop” at the end", async (t)
     await hear("open the calendar nevermind", "Open the calendar. Never mind."),
     ["Open the calendar. Never mind", 1],
   );
+  for (const [plain, punctuated] of [
+    ["open the calendar stop listening", "Open the calendar. Stop listening"],
+    ["send the email forget it", "Send the email. Forget it"],
+    ["close the window stop please", "Close the window, stop please"],
+  ]) {
+    const [text, checks] = await hear(plain, punctuated);
+    assert.equal(checks, 1, plain);
+    assert.equal(text, punctuated);
+    assert(spokenStop(text));
+  }
   // Any other words stay as they were heard first.
   for (const [plain, commas] of [
     ["go to the bus stop", "Go to the bus stop."],
     ["find the last stop", "Find the last step."],
     ["when it's done stop", "When it's done, stop."],
+    ["when it's done stop listening", "When it's done, stop listening."],
+    ["play the song forget it", "Play the song Forget It."],
   ])
     assert.deepEqual(await hear(plain, commas), [plain, 1]);
   // Nothing else costs a look.
