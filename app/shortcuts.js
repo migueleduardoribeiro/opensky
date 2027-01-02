@@ -49,8 +49,6 @@ function shortcut(text, platform) {
   // leaving a modifier down or allowing bare modifiers in model steps.
   if (platform === "win32" && /^press (?:the )?win(?:dows)? key$/.test(text))
     return press("ctrl+escape");
-  const letter = /^press (?:the )?([a-z0-9]) key$/.exec(text);
-  if (letter) return press(letter[1]);
   if (Object.hasOwn(navigation, text))
     return press(navigation[text][platform === "darwin" ? 0 : 1]);
   if (Object.hasOwn(keys, text)) return press(keys[text]);
