@@ -1,4 +1,5 @@
 // Bind once. No shell or helper process on the input path.
+const { setTimeout: pause } = require("node:timers/promises");
 const ffi = require("koffi");
 const {
   windowsKeys,
@@ -95,6 +96,8 @@ function quartz() {
     clicks: () => [1, 3, 25].reduce((sum, type) => sum + counter(1, type), 0),
     // The same for keys. What Opensky types isn't in here.
     strokes: () => counter(1, 10),
+    // Whether only the desktop, the Dock or the menu bar is there.
+    bare: (p) => require("./controls/window-mac").bareAt(p),
     move: (p) => emit(mouse(null, 5, p, 0)),
     click(p, button, count) {
       const right = button === "right";
@@ -141,6 +144,7 @@ function windows() {
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
+  const permit = lib.func("int AllowSetForegroundWindow(uint32_t)");
   const highest = lib.func("void *GetTopWindow(void *)");
   const below = lib.func("void *GetWindow(void *, uint32_t)");
   const long = lib.func("int32_t GetWindowLongW(void *, int)");
@@ -155,6 +159,7 @@ function windows() {
   const keyFor = lib.func("int16_t VkKeyScanExW(uint16_t, void *)");
   const visible = lib.func("int IsWindowVisible(void *)");
   const minimized = lib.func("int IsIconic(void *)");
+  const show = lib.func("int ShowWindow(void *, int)");
   const classOf = lib.func("int GetClassNameW(void *, void *, int)");
   const keyboard = windowsKeyboard(lib.func("int16_t GetAsyncKeyState(int)"));
   const held = countPresses(keyboard);
@@ -162,6 +167,7 @@ function windows() {
   const metric = lib.func("int GetSystemMetrics(int)");
   // POINT is passed by value, as one number.
   const under = lib.func("void *WindowFromPoint(int64_t)");
+  const ancestor = lib.func("void *GetAncestor(void *, uint32_t)");
   const system = ffi.load("kernel32.dll");
   const opened = system.func("void *OpenProcess(uint32_t, int, uint32_t)");
   const close = system.func("int CloseHandle(void *)");
@@ -243,6 +249,12 @@ function windows() {
     const name = Buffer.alloc(128);
     return name.toString("utf16le", 0, classOf(window, name, 64) * 2);
   };
+  // The taskbar can have the keyboard while it moves between apps. Hidden
+  // icons open in a separate window that belongs to the taskbar too.
+  const taskbar = (name) =>
+    /^(?:Shell_(?:Secondary)?TrayWnd|NotifyIconOverflowWindow|TopLevelWindowForOverflowXamlIsland)$/.test(
+      name,
+    );
   const rectangle = (buffer, at = 0) => {
     const [left, top, right, bottom] = [0, 4, 8, 12].map((n) =>
       buffer.readInt32LE(at + n),
@@ -297,17 +309,102 @@ function windows() {
     );
     if (!send(1, b, 40)) throw Error(blocked);
   }
+  // Windows lets a program bring a window forward if the last input came
+  // from it. An empty mouse event neither moves nor presses anything.
+  const claim = () => send(1, Buffer.alloc(40), 40);
+  // Window titles are untrusted. Only the installed Calculator package
+  // counts, never a window named Calculator or a similarly named program.
+  let family, inside;
+  function calculator(window) {
+    if (!standing(window) || long(window, -20) & (0x80 | 0x08000000)) return;
+    // Windows puts a Store app into a frame that belongs to another program.
+    const frame = className(window) === "ApplicationFrameWindow";
+    inside ??= lib.func(
+      "void *FindWindowExW(void *, void *, const char16_t *, void *)",
+    );
+    const app = frame
+      ? inside(window, null, "Windows.UI.Core.CoreWindow", null)
+      : window;
+    const id = Buffer.alloc(4);
+    if (!app || !owner(app, id)) return;
+    const pid = id.readUInt32LE();
+    if (!pid || pid === process.pid) return;
+    const program = opened(0x1000, 0, pid);
+    if (!program) return;
+    try {
+      family ??= system.func(
+        "int GetPackageFamilyName(void *, _Inout_ uint32_t *, void *)",
+      );
+      const length = [128];
+      const data = Buffer.alloc(256);
+      if (
+        family(program, length, data) === 0 &&
+        data.toString("utf16le", 0, (length[0] - 1) * 2) ===
+          "Microsoft.WindowsCalculator_8wekyb3d8bbwe"
+      )
+        return pid;
+    } finally {
+      close(program);
+    }
+  }
   return {
     active,
     focus,
-    // The taskbar has the keyboard for a moment while it moves between apps.
-    // The icons that don't fit on it open in a window of their own.
-    passing: (window) =>
-      /^(?:Shell_(?:Secondary)?TrayWnd|NotifyIconOverflowWindow|TopLevelWindowForOverflowXamlIsland)$/.test(
-        className(window),
-      ),
+    // Right after a click or a key in another window, Windows keeps a program
+    // that Opensky starts behind it. The next one may come forward, until the
+    // person clicks or types again.
+    letForward() {
+      claim();
+      permit(0xffffffff /* any program */);
+    },
+    async reuseCalculator(signal) {
+      const changed = "Paused · The target changed. Ask again.";
+      signal.throwIfAborted();
+      const start = active();
+      // With several open, the one on top is the one used last. Bound the walk
+      // even while another app rearranges its windows.
+      let candidate = highest(null),
+        pid;
+      for (let i = 0; candidate && i < 1000; i++) {
+        pid = calculator(candidate);
+        if (pid) break;
+        candidate = below(candidate, 2);
+      }
+      signal.throwIfAborted();
+      if (active() !== start) throw Error(changed);
+      if (!pid) return null;
+      mayUse(start, candidate);
+      signal.throwIfAborted();
+      if (calculator(candidate) !== pid || active() !== start)
+        throw Error(changed);
+      if (start !== candidate) {
+        claim();
+        focus(candidate);
+        // It can take Windows a moment.
+        for (let i = 0; i < 15 && active() !== candidate; i++)
+          await pause(20, undefined, { signal });
+        // It can still refuse. Then open one as usual.
+        if (active() === start) return null;
+      }
+      if (active() !== candidate || calculator(candidate) !== pid)
+        throw Error(changed);
+      return candidate;
+    },
+    passing: (window) => taskbar(className(window)),
+    // Whether only the desktop or the taskbar is there.
+    bare(p) {
+      const window = windowAt(p);
+      return (
+        !window ||
+        /^(?:Progman|WorkerW|Shell_(?:Secondary)?TrayWnd)$/.test(
+          className(ancestor(window, 2 /* ROOT */)),
+        )
+      );
+    },
     standing,
     cloaked,
+    // Minimizes a window without giving the keyboard to the one behind it.
+    shrink: (window) => show(window, 7 /* SHOWMINNOACTIVE */),
     // The app window people see on top, which is the one they used last. Null
     // without one. The taskbar, Start and floating tools don't count.
     latest() {
@@ -316,10 +413,10 @@ function windows() {
         if (!standing(window)) continue;
         // Topmost, tool window, or one that never takes the keyboard.
         if (long(window, -20) & (8 | 0x80 | 0x08000000)) continue;
+        const name = className(window);
         if (
-          /^(?:Progman|WorkerW|Windows\.UI\.Core\.CoreWindow)$/.test(
-            className(window),
-          )
+          taskbar(name) ||
+          /^(?:Progman|WorkerW|Windows\.UI\.Core\.CoreWindow)$/.test(name)
         )
           continue;
         const pid = Buffer.alloc(4);
@@ -471,7 +568,18 @@ function windows() {
           throw Error("Paused · The target changed. Ask again.");
       }
       const size = events.length / 40;
-      if (send(size, events, 40) !== size) throw Error(blocked);
+      const accepted = send(size, events, 40);
+      if (accepted !== size) {
+        // A move followed by down/up pairs stops on a press at 2 or 4.
+        // Try just its release before the pointer goes back.
+        if (accepted > 0 && accepted < size && accepted % 2 === 0) {
+          const at = accepted * 40;
+          try {
+            send(1, events.subarray(at, at + 40), 40);
+          } catch {}
+        }
+        throw Error(blocked);
+      }
       // Windows reports the button itself, whichever way they are swapped.
       if (count > 1) held.twice(flag === 8 ? 2 : 1);
     },
@@ -513,6 +621,21 @@ function windows() {
       if (!ime || !ask(5 /* GETOPENSTATUS */, 0)) return;
       ask(6 /* SETOPENSTATUS */, 0);
       return () => ask(6, 1);
+    },
+    // Where the next character goes in an ordinary text box. Undefined in any
+    // other, or too far into a text for Windows to say. Null while the app is
+    // busy. This never reads the text.
+    caret() {
+      const window = focused();
+      if (!window || !/(?:^|\.)(?:edit\b|richedit)/i.test(className(window)))
+        return;
+      // A box that is read-only or only takes numbers can ignore a character.
+      if (long(window, -16) & 0x2800) return;
+      const answer = Buffer.alloc(8);
+      // EM_GETSEL. Don't wait long for an app that hangs.
+      if (!message(window, 0xb0, 0, 0, 2, 50, answer)) return null;
+      const place = answer.readUInt32LE();
+      return place === 0xffffffff ? undefined : place;
     },
     type(value) {
       for (let i = 0; i < value.length; i++)

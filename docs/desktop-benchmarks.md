@@ -42,7 +42,7 @@ npm run bench:desktop:window -- dist/mac-arm64/Opensky.app/Contents/Resources/wh
 
 The [voice runner](../scripts/spoken-workflow.js) plays synthetic speech in 20 ms blocks through the local voice client. It must recognize “Run workflow daily report” and dispatch the saved workflow once without contacting an AI. The [speech server check](../scripts/check-whisper.js) also tests whether “Stop listening” is recognized as a stop command after a restart. Both fixtures use eSpeak NG 1.52.0, English at 165 words per minute, resampled to 16 kHz mono PCM16. No microphone or speech synthesizer is needed to run them.
 
-CI tests the packaged Mac and Windows speech servers. On Linux, `npm run whisper -- --test-linux` builds the pinned server and downloads its checksum-verified model to `vendor/whisper/linux-<architecture>` for testing only. On an x64 Linux runner, run `xvfb-run -a npm run bench:desktop:window -- vendor/whisper/linux-x64`. Without a folder the workflow starts with a text command on all three platforms.
+CI tests the packaged speech servers. On Linux, `npm run whisper` builds the pinned server and downloads its checksum-verified model to `vendor/whisper/linux-<architecture>`. Without a screen, run `xvfb-run -a npm run bench:desktop:window -- vendor/whisper/linux-x64`. Without a folder the workflow starts with a text command on all three platforms.
 
 ## Two documents and a calculation
 
@@ -94,6 +94,25 @@ The second command checks only the first decision: does somebody want something 
 | With examples | 182 of 192 | 6 of 23 | 5.1 s |
 
 These runs were on 23 December 2026 on one Mac with an M3 Max, which was busy with other work during the first one. The model is small. It finds single buttons well and often loses its way in longer tasks.
+
+On 31 December 2026 I checked where the model clicks on different screens, without and with the closer look that Opensky takes before the first click of a request. Nothing was clicked. The first table is “Click the 8 button in Calculator”, with ten keys each and screenshots of the real Calculator on macOS 15, 26 and 27. The smaller screens are cut out of the same screenshots. The second table is “Click Rename” and the like, with 39 buttons and rows of the stand-ins.
+
+| Calculator, screen | Without | With |
+| --- | ---: | ---: |
+| 1920 × 1080 | 27 of 30 | 28 of 30 |
+| 2560 × 1440 | 20 of 30 | 30 of 30 |
+| 3440 × 1440 | 7 of 30 | 30 of 30 |
+| 5120 × 1440 | 3 of 30 | 30 of 30 |
+
+| Buttons and rows, screen | Without | With |
+| --- | ---: | ---: |
+| 1440 × 900 | 33 of 39 | 39 of 39 |
+| 1512 × 982, Retina | 32 of 39 | 39 of 39 |
+| 1920 × 1080 | 31 of 39 | 37 of 39 |
+| 2560 × 1440 | 29 of 39 | 37 of 39 |
+| 5120 × 1440 | 17 of 39 | 32 of 39 |
+
+No click got worse. In 25 longer tasks, two runs each, it made no difference on the Retina screen (7 passed) and helped on the widest one (4 instead of 1). Looking closer before every click was slower and no better.
 
 ## Reading a result
 

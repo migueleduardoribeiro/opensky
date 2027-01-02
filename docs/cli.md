@@ -39,7 +39,9 @@ The CLI reads keys from the environment only. It never reads the keys saved in t
 
 Without `--provider`, the CLI uses the first provider in the table whose variable is set. Ollama and ChatGPT run only when you choose them.
 
-Built-in commands such as `scroll down` or `open the downloads folder` run on this computer and need no provider. If the CLI finds no provider, or detects a custom gateway from `OPENSKY_CUSTOM_BASE_URL` without a model, only requests that need a model fail with exit code 2. If you explicitly choose `--provider custom`, supply `--model` too. A missing model in that case or an empty `--model` for a custom gateway stops the CLI before any command runs.
+Built-in commands such as `scroll down` or `open the downloads folder` run on this computer and need no provider. If you omit both options and the CLI finds no provider or detects a custom gateway without a model, only requests that need a model fail with exit code 2.
+
+If you pass `--provider` or `--model`, the CLI checks your choice before running any command. Blank IDs and a model without a configured provider cause exit code 2. If you explicitly choose `--provider custom`, supply `--model` too.
 
 ## What leaves your computer
 
@@ -92,7 +94,7 @@ Nothing is typed if the CLI can’t tell that your terminal is on another comput
 - With X11 forwarding, or if you connect from the computer to itself.
 - If the window in front can show a terminal itself, for example xterm or VS Code, or doesn’t say which program it belongs to.
 
-Screenshots must match exactly. A hover highlight or an animation near the target can keep them from matching until the wait runs out. Then nothing is sent, and you can ask again. A blinking caret usually matches again within the wait. To avoid this, answer the prompt with the keyboard and leave the mouse where it is.
+Screenshots must match exactly. On Linux, if the button changes under the pointer during a single click request, the CLI can ask you to inspect the new target and enter a fresh code. A different button can look like a hover effect. Refuse if you’re unsure. Answer with the keyboard and switch back to the original window. A moved pointer, changed display or another change to the button prevents the click. A blinking caret usually matches again within the wait. To avoid this, answer the prompt with the keyboard and leave the mouse where it is.
 
 Typing and key presses from the model are bound to the focused window even when the batch needs no approval. Moving the pointer can change focus too, so the focused window is checked again before every key, and the batch stops before any key if it no longer matches.
 

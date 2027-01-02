@@ -162,17 +162,14 @@ test("Hyprland returns the keyboard to one window and leaves the mouse where it 
     return Buffer.from(answer);
   });
   const { signal } = new AbortController();
-  await driver.release(signal, { pid: 1, address: "0xabc123" });
-  await driver.release(signal);
-  const [one, last] = calls.splice(0);
-  for (const [command, script, token] of [one, last]) {
-    assert.equal(command, "eval");
-    assert.equal(token, signal);
-    // Changing the focus moves the mouse, so it goes back afterwards.
-    assert.match(script, /get_cursor_pos[^]+dsp\.focus[^]+cursor\.move/);
-  }
-  assert.match(one[1], /focus\(\{ window = "address:0xabc123" \}\)/);
-  assert.match(last[1], /focus\(\{ last = true \}\)/);
+  const back = { pid: 1, address: "0xabc123" };
+  await driver.release(signal, back);
+  const [[command, script, token]] = calls.splice(0);
+  assert.equal(command, "eval");
+  assert.equal(token, signal);
+  // Changing the focus moves the mouse, so it goes back afterwards.
+  assert.match(script, /get_cursor_pos[^]+dsp\.focus[^]+cursor\.move/);
+  assert.match(script, /focus\(\{ window = "address:0xabc123" \}\)/);
 
   await driver.steady();
   await driver.quiet(signal);
@@ -197,7 +194,10 @@ test("Hyprland returns the keyboard to one window and leaves the mouse where it 
 
   answer = "error: private window title";
   for (const act of ["release", "steady", "quiet"])
-    await assert.rejects(driver[act](signal), /^Error: Hyprland rejected/);
+    await assert.rejects(
+      act === "release" ? driver.release(signal, back) : driver[act](signal),
+      /^Error: Hyprland rejected/,
+    );
   for (const other of [{ DISPLAY: ":0" }, { WAYLAND_DISPLAY: "wayland-0" }]) {
     const driver = linux(other, assert.fail);
     assert.equal(driver.quiet, undefined);
@@ -213,7 +213,7 @@ test("Hyprland types only into the approved native client and respects Stop duri
   let focus = native;
   const calls = [];
   const driver = linux(hypr, async (file, args, input, token) => {
-    assert.equal(token, signal);
+    assert.equal(token, file === "hyprctl" ? signal : undefined);
     if (file === "hyprctl") {
       assert.deepEqual(args, ["-j", "activewindow"]);
       if (focus === "stop") controller.abort();
@@ -295,15 +295,36 @@ test("Hyprland dispatch accepts integer coordinates only and keeps text on stdin
   await assert.rejects(driver.move({ x: "0);", y: 20 }));
   assert.deepEqual(calls, [
     ["hyprctl", ["dispatch", "hl.dsp.cursor.move({ x = -42, y = 55 })"]],
-    ["wtype", ["-"], "--help $(id)", signal],
+    ["wtype", ["-"], "--help $(id)"],
     [
       "wtype",
       ["-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"],
     ],
     ["wlrctl", ["pointer", "click", "left"]],
     ["wlrctl", ["pointer", "click", "left"]],
-    ["wlrctl", ["pointer", "scroll", "-6", "0"]],
+    ["wlrctl", ["pointer", "scroll", "-15", "0"]],
+    ["wlrctl", ["pointer", "scroll", "-15", "0"]],
+    ["wlrctl", ["pointer", "scroll", "-15", "0"]],
+    ["wlrctl", ["pointer", "scroll", "-15", "0"]],
+    ["wlrctl", ["pointer", "scroll", "-15", "0"]],
+    ["wlrctl", ["pointer", "scroll", "-15", "0"]],
   ]);
+});
+test("Hyprland scroll sends one 15 unit wheel event per step", async () => {
+  const calls = [];
+  const driver = linux(hypr, async (...args) => {
+    calls.push(args);
+    return "ok";
+  });
+  await driver.scroll(600);
+  await driver.scroll(-250);
+  await driver.scroll(0);
+  const events = (distance, count) =>
+    Array.from({ length: count }, () => [
+      "wlrctl",
+      ["pointer", "scroll", String(distance), "0"],
+    ]);
+  assert.deepEqual(calls, [...events(15, 6), ...events(-15, 3)]);
 });
 test("X11 uses xdotool, other Wayland compositors never fall through to X11 input", async () => {
   const calls = [];
@@ -322,7 +343,6 @@ test("X11 uses xdotool, other Wayland compositors never fall through to X11 inpu
       "xdotool",
       ["type", "--clearmodifiers", "--delay", "12", "--file", "-"],
       "hello",
-      signal,
     ],
   ]);
   for (const name of ["ctrl+--help", "__proto__", "a+b", "alt+"])
@@ -340,12 +360,42 @@ test("X11 keeps approval modifiers out of clicks and wheel events", async () => 
   await driver.scroll(100);
   await driver.scroll(0);
   assert.deepEqual(calls, [
-    ["click", "--clearmodifiers", "--repeat", "2", "1"],
+    ["click", "--clearmodifiers", "--repeat", "1", "--delay", "100", "1"],
+    ["click", "--clearmodifiers", "--repeat", "1", "--delay", "12", "1"],
     ["click", "--clearmodifiers", "--repeat", "1", "--delay", "12", "3"],
     ["click", "--clearmodifiers", "--repeat", "3", "--delay", "12", "4"],
     ["click", "--clearmodifiers", "--repeat", "1", "--delay", "12", "5"],
   ]);
 });
+test("X11 lets a click finish but Stop prevents the next one", async () => {
+  const controller = new AbortController();
+  const calls = [];
+  const driver = linux({}, async (file, args, stdin, signal) => {
+    // Don't kill the helper between pressing and releasing the button.
+    assert.equal(signal, undefined);
+    calls.push([file, ...args]);
+    controller.abort();
+  });
+  await assert.rejects(driver.click({}, "left", 2, controller.signal), {
+    name: "AbortError",
+  });
+  await assert.rejects(driver.click({}, "right", 1, controller.signal), {
+    name: "AbortError",
+  });
+  assert.deepEqual(calls, [
+    [
+      "xdotool",
+      "click",
+      "--clearmodifiers",
+      "--repeat",
+      "1",
+      "--delay",
+      "100",
+      "1",
+    ],
+  ]);
+});
+
 test("X11 never starts a cancelled shortcut or retries a failed key", async () => {
   const driver = linux({}, assert.fail);
   await assert.rejects(driver.press("alt+tab", AbortSignal.abort()), /aborted/);
@@ -391,6 +441,62 @@ test("meta maps to logo for wtype on Hyprland and stays super for xdotool on X11
   assert.deepEqual(x11Calls, [
     ["xdotool", ["key", "--clearmodifiers", "super+d"], undefined, undefined],
   ]);
+});
+
+test("Hyprland gives the keyboard back only to a window the person sees", async () => {
+  const at = (id, address, more) => ({
+    pid: process.pid + 1,
+    address,
+    mapped: true,
+    workspace: { id },
+    focusHistoryID: 1,
+    ...more,
+  });
+  const release = async (clients, { screens, window, signal } = {}) => {
+    const sent = [];
+    const result = await linux(hypr, async (_, args) => {
+      if (args[1] === "clients") return JSON.stringify(clients);
+      if (args[1] === "monitors")
+        return JSON.stringify(
+          screens ?? [
+            { activeWorkspace: { id: 2 }, specialWorkspace: { id: 0 } },
+          ],
+        );
+      sent.push(...args[1].matchAll(/address:(\w+)/g).map(([, a]) => a));
+      return "ok";
+    }).release(signal, window);
+    return result === false ? "nobody" : sent.join();
+  };
+  const own = at(2, "0x1", { pid: process.pid, focusHistoryID: 0 });
+  assert.equal(await release([own]), "nobody");
+  // Going to a window on another workspace would take the person there.
+  assert.equal(await release([own, at(1, "0x2")]), "nobody");
+  assert.equal(await release([own, at(1, "0x2"), at(2, "0x3")]), "0x3");
+  assert.equal(await release([own, at(1, "0x2", { pinned: true })]), "0x2");
+  // The one they used last, not a tab behind it.
+  const older = at(2, "0x4", { focusHistoryID: 3 });
+  assert.equal(await release([older, own, at(2, "0x5")]), "0x5");
+  const tab = at(2, "0x6", { hidden: true });
+  assert.equal(await release([older, tab, own]), "0x4");
+  // A scratchpad that's open over the workspace.
+  const screens = [
+    { activeWorkspace: { id: 2 }, specialWorkspace: { id: -98 } },
+  ];
+  assert.equal(await release([own, at(-98, "0x7")], { screens }), "0x7");
+  assert.equal(await release([own, at(-98, "0x7")]), "nobody");
+  assert.equal(await release([own], { window: { address: "0x8" } }), "0x8");
+  // Hyprland gives a window that never had the keyboard no place in the order.
+  const never = at(2, "0x9", { focusHistoryID: -1 });
+  assert.equal(await release([never, older, own]), "0x4");
+  // Nothing goes on if Hyprland doesn't tell, or answers something else.
+  assert.equal(await release([own, at(2, '0x9" })--')]), "nobody");
+  for (const clients of [{}, [null]])
+    await assert.rejects(release(clients), /Cannot read the Wayland session/);
+  await assert.rejects(release({}, { signal: AbortSignal.abort() }), /abort/i);
+  await assert.rejects(
+    linux(hypr, async () => "too old").release(undefined, { address: "0x8" }),
+    /rejected the action/,
+  );
 });
 
 test("Hyprland rechecks the native target after a slow final guard", async () => {
@@ -568,3 +674,104 @@ test(
     }
   },
 );
+
+test("Stop lets the current typing helper release its key on X11 and Hyprland", async () => {
+  for (const env of [{}, hypr]) {
+    const controller = new AbortController();
+    let held = false;
+    let calls = 0;
+    const driver = linux(env, async (file, args, input, signal) => {
+      if (file === "hyprctl")
+        return JSON.stringify({
+          pid: process.pid + 42,
+          address: "0x123",
+          xwayland: false,
+        });
+      calls++;
+      held = true;
+      controller.abort();
+      // Killing the helper here prevents the matching key release.
+      signal?.throwIfAborted();
+      held = false;
+    });
+    await driver.type("a", controller.signal).catch(() => {});
+    assert.equal(held, false);
+    await assert.rejects(driver.type("b", controller.signal), {
+      name: "AbortError",
+    });
+    assert.equal(calls, 1);
+  }
+});
+
+test(
+  "Ctrl+C cannot split a typed character in the terminal process group",
+  posix,
+  async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "key-group-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.writeFileSync(
+      path.join(dir, "xdotool"),
+      `#!/bin/sh
+[ "$1" = type ] || exit 2
+[ "$(/bin/ps -o pgid= -p $$)" != "$(/bin/ps -o pgid= -p $PPID)" ] || exit 3
+/bin/cat > key
+`,
+      { mode: 0o700 },
+    );
+    const modulePath = JSON.stringify(require.resolve("../app/linux"));
+    require("node:child_process").execFileSync(
+      process.execPath,
+      [
+        "-e",
+        `require(${modulePath}).linux({}, undefined, (text, run) => run(false)).type("a")`,
+      ],
+      { cwd: dir, env: { PATH: dir } },
+    );
+    assert.equal(fs.readFileSync(path.join(dir, "key"), "utf8"), "a");
+  },
+);
+
+test("each Hyprland wheel step checks Stop and takeover", async () => {
+  for (const stop of [true, false, "focus"]) {
+    const controller = new AbortController();
+    let sent = 0;
+    const driver = linux(hypr, async (file) => {
+      if (file === "hyprctl")
+        return JSON.stringify({
+          pid: process.pid + 1,
+          address: sent && stop === "focus" ? "0x2" : "0x1",
+        });
+      assert.equal(file, "wlrctl");
+      sent++;
+      if (stop === true) controller.abort();
+    });
+    await assert.rejects(
+      driver.scroll(600, controller.signal, async () => {
+        if (sent && stop === false) throw Error("You took control");
+      }),
+      stop === "focus"
+        ? /target changed/
+        : stop
+          ? { name: "AbortError" }
+          : /took control/,
+    );
+    assert.equal(sent, 1);
+  }
+});
+
+test("a focus change during the last pointer check stops even the first wheel step", async () => {
+  let current = "0x1";
+  let sent = 0;
+  const driver = linux(hypr, async (file) => {
+    if (file === "hyprctl")
+      return JSON.stringify({ pid: process.pid + 1, address: current });
+    sent++;
+  });
+  await assert.rejects(
+    driver.scroll(100, new AbortController().signal, async () => {
+      current = "0x2";
+    }),
+    /target changed/,
+  );
+  assert.equal(sent, 0);
+});

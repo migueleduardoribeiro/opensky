@@ -23,10 +23,10 @@ function modelFor(platform, arch) {
   };
 }
 function programs(platform, arch = process.arch) {
-  if (platform !== "win32") return ["whisper-server"];
-  return arch === "arm64"
-    ? ["whisper-server.exe"]
-    : ["whisper-server.exe", "whisper-server-compat.exe"];
+  const end = platform === "win32" ? ".exe" : "";
+  return platform === "darwin" || arch === "arm64"
+    ? ["whisper-server" + end]
+    : ["whisper-server" + end, "whisper-server-compat" + end];
 }
 // What the x64 package calls the same program built for Windows on ARM.
 const forArm = (program) => program.replace(/\.exe$/, "-arm64.exe");
@@ -35,7 +35,8 @@ const files = (platform, arch) => [
   modelFor(platform, arch).file,
   "LICENSE",
 ];
-const illegalInstruction = 0xc000001d;
+// How Windows and Linux end a program that the processor can't run.
+const illegalInstruction = [0xc000001d, "SIGILL"];
 // The threads wait for each other many times a second. If another program has
 // one of their processors, they all wait, so one processor stays free. On a PC
 // with four, one busy program made “Scroll down” take 9 seconds, not 1.3.
@@ -95,8 +96,19 @@ class PackagedServer {
     this.starting ??= this.launch().finally(() => (this.starting = null));
     return this.starting;
   }
+  // Only Windows x64 speech ships this alternative. Do not switch on
+  // cancellation, an ordinary exit, low memory or a slow response.
+  nativeCrash(code) {
+    return (
+      this.platform === "win32" &&
+      this.programs[0] === "whisper-server.exe" &&
+      this.programs[1] === "whisper-server-compat.exe" &&
+      [0xc0000005, 0xc000001d, 0xc0000409].includes(code >>> 0)
+    );
+  }
   async launch() {
-    let failure;
+    let failure,
+      crashes = 0;
     for (let attempt = 0; attempt < 3 && !this.closed; attempt++) {
       try {
         return await this.open(this.programs[0]);
@@ -104,8 +116,12 @@ class PackagedServer {
         failure = error;
         // It already had a full minute. Don't keep someone waiting for three.
         if (error.name === "TimeoutError") break;
-        // This PC can't run the faster build. Stay on the compatible one.
-        if (error.code === illegalInstruction && this.programs.length > 1)
+        // This computer can't run the faster build. Stay on the compatible one.
+        if (
+          (illegalInstruction.includes(error.code) ||
+            (this.nativeCrash(error.code) && ++crashes === 2)) &&
+          this.programs.length > 1
+        )
           this.programs = this.programs.slice(1);
       }
     }
@@ -124,6 +140,9 @@ class PackagedServer {
       stdio: ["pipe", "ignore", "ignore"],
     });
     this.child = child;
+    const launch = Symbol();
+    this.lastLaunch = launch;
+    let ready = false;
     this.started(child);
     const controller = new AbortController();
     const exited = new Promise((_, reject) => {
@@ -133,13 +152,23 @@ class PackagedServer {
         controller.abort();
       };
       child.once("error", end);
-      child.once("exit", (code) =>
+      child.once("exit", (status, ended) => {
+        const code = status ?? ended;
+        // A failed request may have cleared child already. Only this
+        // launch can change the next one. Never resubmit the lost clip.
+        if (
+          ready &&
+          !this.closed &&
+          this.lastLaunch === launch &&
+          this.nativeCrash(code)
+        )
+          this.programs = this.programs.slice(1);
         end(
           Object.assign(Error(program + " exited with " + code + "."), {
             code,
           }),
-        ),
-      );
+        );
+      });
     });
     exited.catch(() => {});
     child.stdin?.on("error", () => {});
@@ -160,6 +189,7 @@ class PackagedServer {
       throw cause;
     }
     if (this.child !== child) throw Error("The server stopped.");
+    ready = true;
     return (this.url = url);
   }
   async check(url, stopped) {
@@ -176,6 +206,7 @@ class PackagedServer {
         signal.throwIfAborted(),
       );
     }
+    signal.throwIfAborted();
     await this.warm(url, options);
   }
   // It runs, but doesn't answer any more or only with errors, such as after a
@@ -241,13 +272,19 @@ class WhisperServer extends PackagedServer {
     );
     form.append("response_format", "json");
     const started = performance.now();
-    const res = await this.request(url + "/inference", {
-      ...options,
-      method: "POST",
-      body: form,
-    });
-    if (!res.ok) throw Error("Whisper returned " + res.status + ".");
-    await res.arrayBuffer();
+    try {
+      const res = await this.request(url + "/inference", {
+        ...options,
+        method: "POST",
+        body: form,
+      });
+      if (!res.ok) throw Error("Whisper returned " + res.status + ".");
+      await res.arrayBuffer();
+    } finally {
+      // Reading the body can report AbortError instead of the timeout.
+      // Don't retry for another minute or keep a late reply.
+      options.signal.throwIfAborted();
+    }
     this.inferenceMs = performance.now() - started;
     if (this.platform !== "win32") return;
     // Now it has everything in memory that it needs for your words.

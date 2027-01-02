@@ -81,6 +81,25 @@ function withoutCommandPrefix(input) {
     .replace(/^(?:please,?\s+)?(?:can|could)\s+you\s+/i, "")
     .replace(/^please,?\s+/i, "");
 }
+// What followed “Hey Opensky”, or undefined if it didn't start with that. In a
+// noisy room, or with an accent, it reads as “They open sky” or “He opens sky”.
+const nameHeard =
+  /^\W*(?:t?hey|hay|hi|he|here|k|key|ok(?:ay)?|pay|say|stay|take)\W+open(?:s|ed)?[ -]?sk(?:y|ies)(?![\p{L}\p{N}])/iu;
+function afterName(text) {
+  const name = text.match(nameHeard)?.[0];
+  if (name) return text.slice(name.length).replace(/^[\s\p{P}]+/u, "");
+}
+// Close enough for a second look: “Hey, open style”, “Hail the sky” or, from
+// somebody who says it their own way, “Hey, Openski”. A label for a sound, such
+// as “(water splashing)”, isn't.
+const almostName = (text) =>
+  /^[^\p{L}([]*(?:\p{L}{1,5}\W+)?opens?\W*[sckg5]/iu.test(text) ||
+  /^[^\p{L}([]*\p{L}[^([]{0,15}?(?:(?:\b|open)(?:s[ckpt]|5)|n\W?s[ak])/iu.test(
+    text,
+  );
+// It only says who is meant.
+const onlyName = (text) =>
+  /^\W*(?:hey|hi|ok(?:ay)?)\W+open[ -]?sky\W*$/i.test(text);
 function spoken(input) {
   const text = withoutTrailingPunctuation(input.trim().toLowerCase())
     .trim()
@@ -112,7 +131,87 @@ const stops = new Set(
 );
 // Somebody in a hurry says it more than once.
 const once = (text) => text.replace(/^(\p{L}.*?)(?:[\s\p{P}]*\1)+$/u, "$1");
-const spokenStop = (text) => stops.has(once(stopText(spoken(text))));
+// What people say first when they change their mind: “Wait, stop!”
+const wait =
+  /^(?:(?:wait|no|oh|ok|okay|hey|whoa|actually|never ?mind)(?![\p{L}\p{M}])[\s\p{P}]*)+(?=\p{L})/u;
+const inShort = (text) =>
+  once(stopText(spoken(spoken(text).replace(wait, ""))));
+const offIt = /^(?:never ?mind|forget it)$/;
+const onlyStop = (text) => {
+  const words = inShort(text);
+  return stops.has(words) || offIt.test(words);
+};
+// “If you find an error, stop” is a request, and so is “Select start, then stop”.
+const condition =
+  /(?:^|\s)(?:if|when|once|until|till|unless)\s|(?:^|[,;] |\sand )(?:after|before|while|as soon as|at the end)(?!\p{L})|(?:^|\s)(?:then|and|or|click|press|hit|tap|select|choose|says?)$|^(?:wenn|sobald|falls|als|wanneer|zodra|si|quand|dès|lorsque|cuando|se|quando|hvis|når|om|när)\s/u;
+// What comes after these is always taken as it is.
+const typed = /^(?:type|label)(?![\p{L}\p{M}])/iu;
+// “Fill that in. Stop!” takes a request back in the same breath. Whisper marks the
+// pause before it with a comma or a full stop, and writes “Go to the bus stop”
+// without one. Returns the words after that pause.
+function takenBack(text) {
+  const whole = withoutCommandPrefix(text.trim());
+  if (onlyStop(whole) || typed.test(whole)) return;
+  // The last few words are enough, however long the rest is.
+  const from = Math.max(0, whole.length - 80);
+  const pauses = /[,;–—.!?…]\s+|[。！？।؟]\s*/gu;
+  for (const pause of whole.slice(from).matchAll(pauses)) {
+    const end = from + pause.index;
+    const words = whole.slice(end + pause[0].length);
+    if (!onlyStop(words)) continue;
+    const said = inShort(words);
+    // “No, stop” isn't part of a condition, but “stop” can be.
+    const sure = offIt.test(said) || wait.test(spoken(words));
+    const before = whole
+      .slice(0, end)
+      .split(/[.!?…]\s/)
+      .at(-1);
+    if (!sure && condition.test(before.toLowerCase())) return;
+    // Those are the words of a few languages. Elsewhere a comma isn't enough.
+    if (/^[,;–—]/.test(pause[0]) && !sure && !said.startsWith("stop")) return;
+    return words;
+  }
+}
+const spokenStop = (text) => onlyStop(text) || takenBack(text) !== undefined;
+// Somebody who speaks fast gets no comma from Small, so this can be both: “Fill
+// that in stop” and “Go to the bus stop”.
+const maybeStop = (text) =>
+  /^\P{L}*\p{L}+\s.*\s(?:stop(?: listening)?|never ?mind|forget it)(?:,? please)?\P{L}*$/iu.test(
+    text,
+  ) &&
+  !typed.test(withoutCommandPrefix(text.trim())) &&
+  !spokenStop(text);
+// “Stop” ends the work first. “Stop listening” always ends listening too.
+const stopsListening = (text) =>
+  spokenStop(text) && /listening|듣기|聆[听聽]/iu.test(takenBack(text) ?? text);
+// Without any work under way, this is for a button on the screen.
+const cancels = (text) => /^cancel(?: that)?$/.test(inShort(text));
+// Opens Opensky's own settings, not the computer's. Whisper has no single way to
+// write the name, and “your settings” is what it always hears.
+const settingsCommand = (text) =>
+  /^(?:hey )?(?:open |show )?open[ -]?s[kp]e?ys? settings?$|^(?:open|show(?: me)?|change) your settings$|^(?:open ?sky|오픈 ?스카이) ?설정(?: ?열어(?: ?줘)?)?$|^(?:打开|打開|開啟)? ?open ?sky ?的? ?(?:设置|設定)$/u.test(
+    withoutTrailingPunctuation(
+      text.normalize("NFKC").toLowerCase().replace(/[’',]/g, ""),
+    ).trim(),
+  );
+// An AI that has nothing to add says “Done”, in any language, or names the step
+// that people just watched, such as “Opened Chrome.” Anything else can be an
+// answer, however short: “15”, “Yes” or “Clicked 6 times”.
+const doneWords = new Set(
+  [
+    ...Object.values(phrases).map(({ done }) => done),
+    ...["all done", "all set", "it's done", "that's done", "finished"],
+    ...["completed", "ok", "okay", "hecho", "feito", "c'est fait", "fertig"],
+    ...["gedaan", "zrobione", "сделано", "完了しました", "完了です"],
+    ...["완료했습니다", "완료되었습니다", "已完成", "完成了"],
+  ].map(normalize),
+);
+const didStep =
+  /^(?:i(?:'ve| have)? )?(?:just )?(?:opened|closed|clicked|pressed|scrolled|typed|switched|moved|minimized|maximized|started|stopped)(?: [\p{L}\p{M}'-]+){0,4}$/u;
+const nothingToAdd = (text) => {
+  const words = normalize(text);
+  return !/[?？؟]/.test(text) && (doneWords.has(words) || didStep.test(words));
+};
 // Never fuzzy-match a transcript or treat a fragment of a request as an action.
 // Keep the phrasebook limited to scroll and opening two known applications.
 const shortcuts = new Map();
@@ -176,6 +275,7 @@ function languageCatalog() {
 }
 module.exports = {
   languageCatalog,
+  nothingToAdd,
   languageInstructions,
   languageCode,
   whisperLanguage,
@@ -184,5 +284,13 @@ module.exports = {
   withoutCommandPrefix,
   withoutTrailingPunctuation,
   spokenStop,
+  takenBack,
+  maybeStop,
+  cancels,
   quickCommand,
+  stopsListening,
+  settingsCommand,
+  afterName,
+  almostName,
+  onlyName,
 };

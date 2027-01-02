@@ -84,6 +84,7 @@ test("arguments become options and one request", () => {
   assert.equal(parse(["--", "--json"]).request, "--json");
   assert.equal(parse(["-h"]).help, true);
   assert.throws(() => parse(["--dry-run"]), { exit: 2 });
+  assert.throws(() => parse(["--provider"]), { exit: 2 });
   assert.throws(() => parse(["--model"]), { exit: 2 });
 });
 
@@ -145,19 +146,30 @@ test("without a key the error lists every variable and exits 2", async () => {
     assert.match(run.stderr(), new RegExp(name.replace("|", "\\|")));
 });
 
-for (const [provider, env, reason] of [
-  ["unknown", {}, /Unknown provider unknown/],
-  ["openrouter", {}, /Set OPENROUTER_API_KEY/],
+for (const [options, env, reason] of [
+  [["--provider", "unknown"], {}, /Unknown provider unknown/],
+  [["--provider", "openrouter"], {}, /Set OPENROUTER_API_KEY/],
   [
-    "custom",
+    ["--provider", "custom"],
+    { OPENSKY_CUSTOM_BASE_URL: "http://localhost:1/v1" },
+    /Pass --model/,
+  ],
+  [["--provider="], { OPENROUTER_API_KEY: "sample" }, /Pass --provider/],
+  [["--provider", "  "], {}, /Pass --provider/],
+  [["--model", "chosen"], {}, /No provider configured/],
+  [["--model="], { OPENROUTER_API_KEY: "sample" }, /Pass --model/],
+  [
+    ["--model", "  "],
     { OPENSKY_CUSTOM_BASE_URL: "http://localhost:1/v1" },
     /Pass --model/,
   ],
 ]) {
-  test("provider errors honor CLI JSON mode for " + provider, async () => {
+  const title =
+    "provider errors honor CLI JSON mode for " + JSON.stringify(options);
+  test(title, async () => {
     const run = (...flags) =>
       harness({
-        argv: [...flags, "--provider", provider, "label Hello"],
+        argv: [...flags, ...options, "label Hello"],
         env: { ...env },
         table: providers,
       });
@@ -265,6 +277,12 @@ test("a detected gateway without a model leaves local CLI commands available", a
     ["action", "done", "error", "action", "done"],
   );
   assert.match(events[2].message, /Pass --model/);
+});
+
+test("an explicit model can use an automatically detected gateway", async () => {
+  const run = detectedGateway({ argv: ["--model", "vision", "scroll down"] });
+  assert.equal(await run.code, 0);
+  assert.deepEqual(run.acts, [[{ action: "scroll", dy: 600 }]]);
 });
 
 test("explicit custom gateway options still fail before any CLI action", async () => {
@@ -1708,15 +1726,17 @@ test("Linux typing stops after the character that lost focus or was cancelled", 
     );
     assert.match(lost.stderr(), /The target changed/, backend);
 
-    let run, received;
+    let run,
+      received,
+      released = false;
     const cancelled = linuxDesk(backend, {
       async onType(state, signal) {
         received = signal;
         run.signals.emit("SIGINT");
-        // The cancel reaches the helper that is still typing.
-        await new Promise((resolve) =>
-          signal.addEventListener("abort", resolve),
-        );
+        // The current character finishes its key release after Stop.
+        await new Promise(setImmediate);
+        signal?.throwIfAborted();
+        released = true;
       },
     });
     run = harness({
@@ -1725,7 +1745,9 @@ test("Linux typing stops after the character that lost focus or was cancelled", 
       ask: model([{ action: "type", text: "abc" }]),
     });
     assert.equal(await run.code, 130, backend);
-    assert.equal(received.aborted, true, backend);
+    assert.equal(received, undefined, backend);
+    await new Promise(setImmediate);
+    assert.equal(released, true, backend);
     assert.deepEqual(
       cancelled.state.typed,
       [["a", cancelled.state.ids.window]],
@@ -1973,3 +1995,74 @@ function harness({
   run.stderr = err.text;
   return run;
 }
+
+test("a changed button under the pointer needs a fresh code and an exact second check", async () => {
+  for (const outcome of [
+    "allow",
+    "slow",
+    "refuse",
+    "changed",
+    "moved",
+    "focus",
+    "display",
+    "cancel",
+  ]) {
+    const d = screenDesk();
+    let cursor = { x: 100, y: 100 };
+    d.cursor = async () => cursor;
+    d.driver.move = async (p) => {
+      d.log.push(["move", p.x, p.y]);
+      cursor = p;
+      d.state.patch = "highlight";
+    };
+    const shown = [];
+    const codes = ["4821", "6392"];
+    const approve = terminalApprover({
+      code: () => codes.shift(),
+      open: () => ({
+        input: PassThrough.from([
+          !shown.length || outcome === "refuse" ? "4821\n" : "6392\n",
+        ]),
+        write(text) {
+          shown.push(text);
+          if (shown.length === 2) {
+            if (outcome === "changed") d.state.patch = "another button";
+            if (outcome === "moved") cursor = { x: 501, y: 500 };
+            if (outcome === "focus") d.state.focus = "other";
+            if (outcome === "display")
+              d.state.bounds = { ...d.state.bounds, width: 1100 };
+            if (outcome === "cancel") run.signals.emit("SIGINT");
+          }
+        },
+      }),
+    });
+    const run = harness({
+      ...d,
+      approve,
+      argv: outcome === "slow" ? ["--slow", "x"] : ["x"],
+      ask: model([{ action: "click", x: 500, y: 500 }]),
+    });
+    const ok = outcome === "allow" || outcome === "slow";
+    assert.equal(
+      await run.code,
+      ok ? 0 : outcome === "cancel" ? 130 : 1,
+      outcome,
+    );
+    assert.equal(shown.length, 2, outcome);
+    assert.match(shown[1], /changed[\s\S]*6392/);
+    assert.deepEqual(
+      d.log,
+      [
+        ...(outcome === "slow"
+          ? Array.from({ length: 16 }, (_, i) => [
+              "move",
+              125 + 25 * i,
+              125 + 25 * i,
+            ])
+          : [["move", 500, 500]]),
+        ...(ok ? [["click", 500, 500]] : []),
+      ],
+      outcome,
+    );
+  }
+});

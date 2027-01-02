@@ -37,6 +37,7 @@ function desktop(platform, client, extra = {}, wait = async () => {}, app) {
       active: () => state.focus,
       cursorPixels: () => ({ x: state.x, y: 500 }),
       monitorPixels: (bounds) => bounds,
+      letForward() {},
     }),
     ...(platform === "linux" && { keyboardTarget: async () => state.focus }),
   };
@@ -82,6 +83,13 @@ function desktop(platform, client, extra = {}, wait = async () => {}, app) {
     "./linux": { linux: () => driver },
     "./updates": { Updates: class {} },
     "node:child_process": {
+      spawn(file) {
+        state.onLaunch(file);
+        const child = new EventEmitter();
+        child.unref = () => {};
+        queueMicrotask(() => child.emit("spawn"));
+        return child;
+      },
       execFile(file, args, done) {
         assert.equal(file, "/usr/bin/open");
         state.onOpen(args);
@@ -130,7 +138,7 @@ function desktop(platform, client, extra = {}, wait = async () => {}, app) {
       visibility = { park: () => false, restore() {}, review() {} };
       guard.read = async () => String(state.frame);
       guard.delay = async () => {};
-      return { act, cancel, guard, config, arm, disarm,
+      return { act, cancel, guard, config, arm, disarm, rememberRequest,
         place: () => followScreen(),
         point: () => cursor(),
         shared: () => shared().id,
@@ -978,6 +986,26 @@ for (const platform of ["win32", "darwin", "linux"]) {
   );
 }
 
+test("Stop during a Hyprland double-click prevents the second click", async () => {
+  const { desk } = hyprland();
+  const started = Promise.withResolvers();
+  const done = Promise.withResolvers();
+  desk.driver.click = linux(
+    { HYPRLAND_INSTANCE_SIGNATURE: "test" },
+    async (file, args) => {
+      desk.clicks.push([file, ...args]);
+      started.resolve();
+      await done.promise;
+    },
+  ).click;
+  const pending = desk.act([{ ...click, action: "double_click" }]);
+  await Promise.race([started.promise, pending]);
+  desk.stop();
+  done.resolve();
+  await assert.rejects(pending, /aborted|Cancelled/);
+  assert.deepEqual(desk.clicks, [["wlrctl", "pointer", "click", "left"]]);
+});
+
 test("Hyprland keeps native typing bound to the reviewed client between characters", async () => {
   for (const changed of ["xwayland", "owner", "focus", "none"]) {
     const desk = desktop("linux");
@@ -1065,7 +1093,7 @@ test("X11 keeps repeated and non-layout characters intact, one code point at a t
       "--file",
       "-",
     ]);
-    assert.equal(signal, desk.guard.signal);
+    assert.equal(signal, undefined);
     sent.push(value);
   }).type;
   await desk.act([{ action: "type", text }]);
@@ -1139,6 +1167,37 @@ test("X11 still allows Tab in the same window, with or without review", async ()
   }
 });
 
+test("X11 checks the original window after waiting for a spare key", async () => {
+  for (const change of ["switch", "stop", "same"]) {
+    const desk = desktop("linux", null, { x11: true });
+    const native = linux(
+      { DISPLAY: ":7" },
+      async (file, args, text) => {
+        assert.equal(file, "xdotool");
+        if (args[0] === "getwindowfocus") return desk.focus;
+        assert.equal(args[0], "type");
+        desk.keys.push([desk.focus, text]);
+      },
+      async (_, send) => {
+        if (change === "switch") desk.focus = "99";
+        if (change === "stop") desk.stop();
+        await send(true);
+      },
+    );
+    desk.focus = "42";
+    desk.driver.keyboardTarget = native.keyboardTarget;
+    desk.driver.type = native.type;
+    const pending = desk.act([{ action: "type", text: "…" }], true);
+    if (change === "same") await pending;
+    else
+      await assert.rejects(
+        pending,
+        change === "stop" ? /aborted|Cancelled/ : /target changed/,
+      );
+    assert.deepEqual(desk.keys, change === "same" ? [["42", "…"]] : []);
+  }
+});
+
 test("X11 checks for Stop, another window and a stale screen between characters", async () => {
   for (const [why, error] of [
     ["switched", /target changed/],
@@ -1186,7 +1245,7 @@ test("X11 credits Live only for completed characters, including the focus check"
   assert.deepEqual(credits, [5 + 17 + 12]);
 });
 
-test("Stop aborts a running X11 typing helper before any later step", async () => {
+test("Stop cancels typing before any later step", async () => {
   const desk = desktop("linux");
   const started = Promise.withResolvers();
   const helper = Promise.withResolvers();
@@ -1237,6 +1296,28 @@ for (const platform of ["win32", "darwin"])
     // The last move hands the mouse back. It isn't left on the target.
     assert.notDeepEqual(desk.moves.at(-1), [700, 300]);
   });
+for (const platform of ["win32", "darwin"])
+  test(
+    platform + " never sends a local click back to the start of a drag",
+    async () => {
+      for (const action of ["click", "double_click", "right_click"]) {
+        const desk = desktop(platform);
+        let held = true;
+        desk.driver.pressing = () => {
+          if (!held) return false;
+          held = false;
+          desk.x = 700;
+          return true;
+        };
+        await assert.rejects(desk.act([{ action }], true), /You took control/);
+        assert.deepEqual(desk.clicks, []);
+        assert.deepEqual(desk.moves, []);
+        // A fresh command can click exactly where the pointer is now.
+        await desk.act([{ action }], true);
+        assert.deepEqual(desk.clicks, [[700, 500]]);
+      }
+    },
+  );
 test("darwin brings a window forward first, then clicks once", async () => {
   const desk = desktop("darwin");
   const seen = [];
@@ -1561,6 +1642,61 @@ test("a Hyprland bar click can give focus back for speech, typing and Stop stay 
   }
 });
 
+test("on Hyprland, the bar hides for a moment if no other window can take the keyboard", async (t) => {
+  let tick;
+  t.mock.method(global, "setInterval", (fn) => ((tick = fn), {}));
+  t.mock.method(global, "clearInterval", () => {});
+  for (const spoken of [false, true])
+    for (const then of ["alone", "stuck", "hidden", "stop"]) {
+      const { desk, win, releases, focus, blur } = hyprland();
+      const { activeWindow } = desk.driver;
+      desk.driver.activeWindow = async () =>
+        win.isFocused() ? activeWindow() : null;
+      const steps = [];
+      const ends = [];
+      const { hide } = win;
+      win.hide = () => {
+        steps.push("hide");
+        hide();
+        if (then !== "stuck") blur();
+      };
+      win.showInactive = () => steps.push("show");
+      win.webContents.send = (_, name, data) =>
+        name === "end" && ends.push(data.kind);
+      focus();
+      desk.listen();
+      const typed = !spoken && desk.release();
+      if (spoken) {
+        desk.barFocused();
+        desk.arm();
+      }
+      await turn();
+      const where = [spoken, then].join();
+      assert.equal(releases.length, 1, where);
+      // The person can hide the bar or press Stop meanwhile. It mustn't return.
+      if (then === "hidden") win.hide();
+      if (then === "stop") desk.stop();
+      if (then === "stop") blur();
+      releases[0].resolve(false);
+      if (spoken) await tick();
+      else {
+        await typed;
+        await desk.act([{ action: "move", x: 100, y: 100 }], true).then(
+          () => ends.push("moved"),
+          (error) => ends.push(error.message.slice(0, 6)),
+        );
+      }
+      desk.disarm();
+      assert.deepEqual(
+        steps,
+        { hidden: ["hide"], stop: [] }[then] ?? ["hide", "show"],
+        where,
+      );
+      if (then === "alone") assert.deepEqual(ends, spoken ? [] : ["moved"]);
+      if (then === "stuck") assert.match(ends[0], /^(?:paused|Paused)$/, where);
+    }
+});
+
 test("moving during a Hyprland voice response leaves the request running, returning to the bar pauses it", async (t) => {
   let tick;
   t.mock.method(global, "setInterval", (fn) => {
@@ -1670,4 +1806,83 @@ test("Enter in a Mac program without an ID is asked about, since it could be a t
     await desk.act([{ ...press, effect: "none" }]);
     assert.deepEqual(desk.approvals, asked);
   }
+});
+
+test("on Windows, an app may come forward before it is opened", async () => {
+  // Windows keeps a program behind the window somebody has just used, unless
+  // the one that starts it asks first.
+  const desk = desktop("win32");
+  const order = [];
+  desk.driver.letForward = () => order.push("ask");
+  desk.driver.reuseCalculator = () => null;
+  desk.onLaunch = (program) => {
+    order.push(program);
+    desk.focus = program;
+  };
+  for (const text of ["notepad", "calculator"]) {
+    await desk.act([{ action: "open", text }]);
+    await desk.act([{ action: "open", text }], true);
+  }
+  assert.deepEqual(
+    order,
+    ["notepad.exe", "notepad.exe", "calc.exe", "calc.exe"].flatMap(
+      (program) => ["ask", program],
+    ),
+  );
+  assert.deepEqual(desk.keys, []);
+  assert.deepEqual(desk.clicks, []);
+});
+test("a calculation reuses Calculator and discards keys planned for an empty display", async () => {
+  const desk = desktop("win32");
+  let calls = 0;
+  desk.driver.reuseCalculator = (signal) => {
+    signal.throwIfAborted();
+    calls++;
+    return (desk.focus = "calculator");
+  };
+  desk.rememberRequest("Calculate 345 multiplied by 678.");
+  const result = await desk.act([
+    { action: "open", text: "calculator" },
+    press,
+  ]);
+  assert.equal(calls, 1);
+  assert.match(result, /already open/i);
+  assert.deepEqual(desk.keys, []);
+  assert.equal(desk.focus, "calculator");
+});
+test("a live conversation also brings Calculator back", async () => {
+  // Nobody typed a request there. Google sends the words, with a space first.
+  for (const [words, launches] of [
+    [" Open Calculator and add 2 and 3.", 0],
+    [" Open another Calculator.", 1],
+    [undefined, 1],
+  ]) {
+    const desk = desktop("win32", { words });
+    let reused = 0,
+      launched = 0;
+    desk.driver.reuseCalculator = () => {
+      reused++;
+      return (desk.focus = "calculator");
+    };
+    desk.onLaunch = () => {
+      launched++;
+      desk.focus = "new window";
+    };
+    await desk.act([{ action: "open", text: "calculator" }, press]);
+    assert.deepEqual([reused, launched], [1 - launches, launches], words);
+    if (!launches) assert.deepEqual(desk.keys, [], words);
+  }
+});
+test("an explicit request for another Calculator window still launches one", async () => {
+  const desk = desktop("win32");
+  const launched = [];
+  desk.driver.reuseCalculator = () => assert.fail("existing window");
+  desk.onLaunch = (program) => {
+    launched.push(program);
+    desk.focus = "new window";
+  };
+  desk.rememberRequest("Open Calculator in a new window.");
+  await desk.act([{ action: "open", text: "calculator" }]);
+  assert.deepEqual(launched, ["calc.exe"]);
+  assert.deepEqual(desk.keys, []);
 });

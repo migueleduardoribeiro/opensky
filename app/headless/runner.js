@@ -10,23 +10,12 @@ const {
   macRest,
 } = require("../input-guard");
 const { typeLiterally } = require("../input-method");
-const { wheelRest } = require("../pointer");
+const { gridPoint, wheelRest } = require("../pointer");
 const { createOpen } = require("./open");
 
 // Both need Electron (desktop capture and the image clipboard).
 const unsupported = ["copy_region", "record"];
 const marks = ["label", "box", "line"];
-
-function toScreen(bounds, { x, y }) {
-  return {
-    x:
-      bounds.x +
-      Math.min(bounds.width - 1, Math.round((x * bounds.width) / 1000)),
-    y:
-      bounds.y +
-      Math.min(bounds.height - 1, Math.round((y * bounds.height) / 1000)),
-  };
-}
 
 // Rejects the whole batch before any input.
 function supported(steps) {
@@ -97,11 +86,13 @@ function createRunner({
       if (exact && (current.x !== last.x || current.y !== last.y))
         throw Error("Paused · The pointer moved off target");
       cancelled();
-      if (
-        windows &&
-        (method === "press" || method === "type") &&
-        (!keyTarget || driver.active() !== keyTarget)
-      )
+      // On Linux the window can change while the pointer helper runs.
+      const key = method === "press" || method === "type";
+      if (linux && key) {
+        await verify(step, "focus");
+        cancelled();
+      }
+      if (windows && key && (!keyTarget || driver.active() !== keyTarget))
         throw Error("Paused · The target changed. Ask again.");
       await driver[method](...args);
       cancelled();
@@ -156,7 +147,7 @@ function createRunner({
         continue;
       }
       if (s.x != null && (a === "move" || pointerInput)) {
-        const p = toScreen(bounds, s);
+        const p = gridPoint(bounds, s);
         const start = last;
         const frames = slow ? 16 : 1;
         for (let i = 1; i <= frames; i++) {
@@ -186,11 +177,18 @@ function createRunner({
           last,
           a === "right_click" ? "right" : "left",
           a === "double_click" ? 2 : 1,
+          signal,
         );
       }
       if (a === "scroll") {
         await check();
-        await send("scroll", s.dy);
+        if (driver.hypr)
+          await send("scroll", s.dy, signal, async () => {
+            const point = await check();
+            if (s.x != null && (point.x !== last.x || point.y !== last.y))
+              throw Error("Paused · The pointer moved off target");
+          });
+        else await send("scroll", s.dy);
       }
       if (a === "press") await send("press", s.text, signal, keyTarget);
       // Paced like the app, stopping once the foreground window changes. Each
@@ -209,7 +207,8 @@ function createRunner({
         );
       else if (a === "type") {
         // One code point per helper on Linux, so focus, takeover and cancel
-        // are checked before each one, and a cancel stops the running helper.
+        // are checked before each one. A cancel lets the running helper finish,
+        // so that its key doesn't stay down.
         // A Mac gets the same key events as in the app, in parts of at most 60
         // characters. A line break never goes out alone.
         const chunks = linux
@@ -249,4 +248,4 @@ function createRunner({
   return { act };
 }
 
-module.exports = { createRunner, supported, toScreen };
+module.exports = { createRunner, supported };

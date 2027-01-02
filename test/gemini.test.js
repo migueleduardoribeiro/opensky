@@ -585,6 +585,103 @@ test("Google refreshes only an idle session and ignores old socket messages", as
   ws.message({ toolCall: { functionCalls: [call] } });
   assert.deepEqual(actions, []);
 });
+const resumes = (ws) => ws.sent[0].setup.sessionResumption;
+// Google also remembers the request itself, and would say that it's done.
+const warned = (ws) => {
+  const notes = ws.sent.filter(
+    ({ clientContent: c }) => c && c.turnComplete === false,
+  );
+  assert(notes.length < 2);
+  if (!notes.length) return false;
+  assert.equal(ws.sent.indexOf(notes[0]), 1);
+  assert.match(notes[0].clientContent.turns[0].parts[0].text, /may not have/);
+  return true;
+};
+const known = (newHandle) => ({
+  sessionResumptionUpdate: { resumable: !!newHandle, newHandle },
+});
+test("a live conversation goes on after a pause and knows that the request was cut off", async (t) => {
+  const { bot, actions } = setup(t);
+  const ws = await start(bot);
+  assert.deepEqual(resumes(ws), {});
+  assert(!warned(ws));
+  ws.message(known("before"));
+  const asking = bot.ask("Switch to the other window");
+  // Google can't resume in the middle of an answer.
+  ws.message(known());
+  await asking;
+  bot.interrupt();
+  const again = bot.voiceReady();
+  assert.notEqual(bot.ws, ws);
+  bot.ws.open();
+  assert.deepEqual(resumes(bot.ws), { handle: "before" });
+  bot.ws.message({ setupComplete: {} });
+  assert(warned(bot.ws));
+  await again;
+  // What the old request still wanted never runs.
+  bot.ws.message({ toolCall: { functionCalls: [call] } });
+  await flush();
+  assert.deepEqual(actions, []);
+});
+test("a pause in a step keeps the conversation", async (t) => {
+  const { bot, errors } = setup(t, "gemini", {
+    act: async () => {
+      throw Error("Paused · The target changed. Ask again.");
+    },
+  });
+  assert.equal(bot.past(), null);
+  const ws = await start(bot);
+  ws.message(known("before"));
+  await bot.ask("Switch to the other window");
+  ws.message(known("half of it"));
+  ws.message({ toolCall: { functionCalls: [call] } });
+  await flush();
+  await flush();
+  assert.deepEqual(errors, ["Paused · The target changed. Ask again."]);
+  assert.deepEqual(bot.past(), { handle: "before", cut: true });
+  // Between requests, everything so far counts.
+  const next = setup(t, "gemini", bot.past()).bot;
+  const resumed = await start(next);
+  assert.deepEqual(resumes(resumed), { handle: "before" });
+  assert(warned(resumed));
+  assert.deepEqual(next.past(), { handle: "before", cut: true });
+  // An answer makes up for the request that was cut off.
+  await next.ask("What can you see?");
+  resumed.message({
+    serverContent: { outputTranscription: { text: "A form" } },
+  });
+  resumed.message({ serverContent: { turnComplete: true } });
+  resumed.message(known("after"));
+  next.close();
+  assert.deepEqual(next.past(), { handle: "after", cut: false });
+  const later = setup(t, "gemini", next.past()).bot;
+  assert(!warned(await start(later)));
+});
+test("a conversation that Google no longer knows starts over", async (t) => {
+  const { bot, errors } = setup(t, "gemini", {
+    handle: "too old",
+    cut: true,
+  });
+  const ready = bot.voiceReady();
+  const first = bot.ws;
+  bot.Socket = class extends Socket {
+    constructor(...args) {
+      super(...args);
+      queueMicrotask(() => {
+        this.open();
+        this.message({ setupComplete: {} });
+      });
+    }
+  };
+  first.open();
+  assert.deepEqual(resumes(first), { handle: "too old" });
+  first.emit("close", 1008, "BidiGenerateContent session not found");
+  await ready;
+  assert.deepEqual(resumes(bot.ws), {});
+  assert(!warned(bot.ws));
+  assert.deepEqual(errors, []);
+  assert.equal(bot.past(), null);
+});
 test("Gemini Live retries a reset before the socket opens, without replaying input", async (t) => {
   const { bot } = setup(t);
   const ready = bot.voiceReady();
@@ -917,6 +1014,7 @@ test("Google transcript fragments constrain the call like one transcript", async
     await flush();
     for (const text of fragments)
       ws.message({ serverContent: { inputTranscription: { text } } });
+    assert.equal(bot.words, fragments.join(""));
     ws.message({
       toolCall: {
         functionCalls: [{ id: "call", name: "desktop", args: { steps } }],
@@ -1153,6 +1251,40 @@ test("a fresh tool ID cannot repeat a desktop input within a turn, but the next 
   await scroll("d", step);
   assert.equal(actions.length, 2);
 });
+
+for (const provider of ["gemini", "routerlive"]) {
+  test(
+    provider + " holds back a repeated click even if the parallel calls change",
+    async (t) => {
+      for (const parallelFirst of [true, false]) {
+        const { bot, actions, errors } = setup(t, provider, {
+          observe: async () => "",
+        });
+        bot.bind = () => bot.act;
+        await start(bot);
+        await bot.ask("Tick both boxes");
+        const click = (x) => ({ action: "click", effect: "none", x, y: 100 });
+        let id = 0;
+        const send = (...points) =>
+          bot.receive({
+            calls: points.map((x) => ({
+              id: String(++id),
+              name: "desktop",
+              args: { steps: [click(x)] },
+            })),
+          });
+        const both = [100, 900];
+        await send(...(parallelFirst ? both : [100]));
+        await send(...(parallelFirst ? [100] : both));
+        assert.deepEqual(actions, [[click(100)]]);
+        // A call held back for a new picture can still run on that picture.
+        await send(900);
+        assert.deepEqual(actions, [[click(100)], [click(900)]]);
+        assert.deepEqual(errors, []);
+      }
+    },
+  );
+}
 
 test("an input that wasn't sent can follow again, and a built-in one is never called done", async (t) => {
   const { bot, actions, answers, errors } = setup(t);
@@ -1493,6 +1625,35 @@ test("Gemini can restore missing spaces only where matching visible text confirm
   assert.deepEqual(actions, []);
 });
 
+test("OpenRouter silence cannot confirm a click held for a new picture", async (t) => {
+  const ran = [];
+  const { bot, answers } = setup(t, "routerlive", {
+    bind: () => async (plan) => {
+      const { steps, note } = upToNextLook(plan);
+      ran.push(...steps);
+      return note;
+    },
+  });
+  await start(bot);
+  const first = { action: "open", effect: "none", text: "calculator" };
+  const second = { action: "click", effect: "none", x: 800, y: 100 };
+  const send = (id, steps) =>
+    bot.receive({ calls: [{ id, name: "desktop", args: { steps } }] });
+  await bot.ask("Open Calculator and click 8");
+  await send("a", [first, second]);
+  // Skipping a duplicate plan doesn't complete the part that was held.
+  await send("again", [first, second]);
+  await bot.receive({ done: true });
+  assert.deepEqual(ran, [first]);
+  assert.deepEqual(answers, ["Paused. Ask to continue."]);
+  await bot.ask("Open Calculator and click 8");
+  await send("b", [first, second]);
+  await send("c", [second]);
+  await bot.receive({ done: true });
+  assert.deepEqual(ran, [first, first, second]);
+  assert.equal(answers.at(-1), "Done");
+});
+
 test("Gemini hears which part of a repeated plan is still missing", async (t) => {
   const click = (x) => ({ action: "click", x, y: 100, effect: "none" });
   const ran = [];
@@ -1763,4 +1924,98 @@ test("Gemini pauses after 20 rounds instead of calling it a failure", async (t) 
   }
   assert.equal(actions.length, 20);
   assert.deepEqual(errors, [longPause]);
+});
+
+test("a Live request for a key cannot turn into a click", async (t) => {
+  const click = { action: "click", effect: "none", x: 100, y: 900 };
+  for (const provider of ["gemini", "routerlive"])
+    for (const [words, text] of [
+      ["Press the Windows key.", "ctrl+escape"],
+      ["Press the W key.", "w"],
+      ["Press Enter.", "enter"],
+      ["Press Control C.", "ctrl+c"],
+    ]) {
+      const { bot, actions } = setup(t, provider, { platform: "win32" });
+      await start(bot);
+      const hear = async () => {
+        bot.audio(Buffer.alloc(bot.direct ? 640 : 960));
+        await flush();
+        for (const transcript of bot.direct
+          ? [words.slice(0, 5), words.slice(5)]
+          : [words])
+          await bot.receive({ spoken: true, transcript });
+      };
+      const plan = (id, ...steps) =>
+        bot.receive({ calls: [{ ...call, id, args: { steps } }] });
+      await hear();
+      assert.deepEqual(actions, []);
+      await plan("wrong", click);
+      assert.deepEqual(actions, []);
+      // It hears which key was meant, once.
+      const sent = JSON.stringify(bot.ws.sent);
+      assert.match(sent, /Nothing ran\. Action did not match/);
+      assert.ok(sent.includes(`Start with press ${text},`), text);
+      await assert.rejects(plan("again", click), /did not match/);
+      assert.deepEqual(actions, []);
+    }
+});
+test("after one wrong step, the key that was asked for still works in Live", async (t) => {
+  const { bot, actions } = setup(t, "gemini", { platform: "win32" });
+  await start(bot);
+  await bot.ask("Press the Windows key");
+  const plan = (id, ...steps) =>
+    bot.receive({ calls: [{ ...call, id, args: { steps } }] });
+  await plan("wrong", { action: "press", text: "win", effect: "none" });
+  assert.deepEqual(actions, []);
+  assert.match(JSON.stringify(bot.ws.sent), /Start with press ctrl\+escape,/);
+  const key = { action: "press", text: "ctrl+escape", effect: "send" };
+  await plan("right", key);
+  // The first key is pressed, so the next step is for the AI to choose.
+  const next = { action: "click", effect: "none", x: 100, y: 900 };
+  await plan("next", next);
+  assert.deepEqual(actions, [[key], [next]]);
+});
+test("Live takes the same key under another name, and the steps after it", async (t) => {
+  const then = { action: "type", text: "hello", effect: "none" };
+  for (const [platform, words, text] of [
+    ["win32", "Press Control C", "primary+c"],
+    ["linux", "Press Control Shift T", "shift+primary+t"],
+    ["win32", "Press Command C", "ctrl+c"],
+    ["darwin", "Press Command C", "cmd+c"],
+  ]) {
+    const { bot, actions } = setup(t, "gemini", { platform });
+    await start(bot);
+    await bot.ask(words);
+    const key = { action: "press", text, effect: "none" };
+    await bot.receive({ calls: [{ ...call, args: { steps: [key, then] } }] });
+    assert.equal(actions.length, 1, words);
+    assert.equal(actions[0][0].action, "press");
+    assert.deepEqual(actions[0][1], then);
+  }
+  // On a Mac those are two keys.
+  const { bot, actions } = setup(t, "gemini", { platform: "darwin" });
+  await start(bot);
+  await bot.ask("Press Control C");
+  const key = { action: "press", text: "primary+c", effect: "none" };
+  await bot.receive({ calls: [{ ...call, args: { steps: [key] } }] });
+  assert.deepEqual(actions, []);
+});
+test("words that can name a button, an app or more than a key stay with the AI in Live", async (t) => {
+  const click = { action: "click", effect: "none", x: 100, y: 900 };
+  for (const words of [
+    "Press 5",
+    "Press Home",
+    "Press Delete",
+    "Press Next",
+    "Go back",
+    "Open Calculator",
+    "Press Enter and then click Save",
+    "Don't press Enter",
+  ]) {
+    const { bot, actions } = setup(t, "gemini", { platform: "win32" });
+    await start(bot);
+    await bot.ask(words);
+    await bot.receive({ calls: [{ ...call, args: { steps: [click] } }] });
+    assert.deepEqual(actions, [[click]], words);
+  }
 });
