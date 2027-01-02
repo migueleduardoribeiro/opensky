@@ -2623,6 +2623,7 @@ function restPointer() {
   pointerTimer = setTimeout(clearOverlay, 900);
 }
 async function openProgram(name) {
+  if (windows) driver.letForward();
   if (folders.includes(name)) {
     const error = await shell.openPath(app.getPath(name));
     if (error) throw Error("Could not open the " + name + " folder.");
@@ -3242,7 +3243,9 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (!localOnly) await check();
       signal.throwIfAborted();
       // A calculation can start from an earlier result. If Calculator
-      // already exists, never type keys intended for a blank window.
+      // already exists, never type keys intended for a blank window. In a live
+      // conversation, only the client knows the words.
+      const asked = (request?.text ?? live?.words ?? "").trim();
       if (
         windows &&
         s.text === "calculator" &&
@@ -3252,9 +3255,9 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         !guard.concurrent &&
         (localOnly ||
           (/^(?:open (?:the )?calculator\b|calculate\b|what(?: is|’s|'s) [0-9])/i.test(
-            request?.text ?? "",
+            asked,
           ) &&
-            !/\b(?:new|another|second|separate|fresh)\b/i.test(request.text)))
+            !/\b(?:new|another|second|separate|fresh)\b/i.test(asked)))
       ) {
         checkCapture?.();
         const existing = await driver.reuseCalculator(signal);

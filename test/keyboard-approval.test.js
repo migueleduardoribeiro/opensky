@@ -37,6 +37,7 @@ function desktop(platform, client, extra = {}, wait = async () => {}, app) {
       active: () => state.focus,
       cursorPixels: () => ({ x: state.x, y: 500 }),
       monitorPixels: (bounds) => bounds,
+      letForward() {},
     }),
     ...(platform === "linux" && { keyboardTarget: async () => state.focus }),
   };
@@ -1807,6 +1808,30 @@ test("Enter in a Mac program without an ID is asked about, since it could be a t
   }
 });
 
+test("on Windows, an app may come forward before it is opened", async () => {
+  // Windows keeps a program behind the window somebody has just used, unless
+  // the one that starts it asks first.
+  const desk = desktop("win32");
+  const order = [];
+  desk.driver.letForward = () => order.push("ask");
+  desk.driver.reuseCalculator = () => null;
+  desk.onLaunch = (program) => {
+    order.push(program);
+    desk.focus = program;
+  };
+  for (const text of ["notepad", "calculator"]) {
+    await desk.act([{ action: "open", text }]);
+    await desk.act([{ action: "open", text }], true);
+  }
+  assert.deepEqual(
+    order,
+    ["notepad.exe", "notepad.exe", "calc.exe", "calc.exe"].flatMap(
+      (program) => ["ask", program],
+    ),
+  );
+  assert.deepEqual(desk.keys, []);
+  assert.deepEqual(desk.clicks, []);
+});
 test("a calculation reuses Calculator and discards keys planned for an empty display", async () => {
   const desk = desktop("win32");
   let calls = 0;
@@ -1824,6 +1849,29 @@ test("a calculation reuses Calculator and discards keys planned for an empty dis
   assert.match(result, /already open/i);
   assert.deepEqual(desk.keys, []);
   assert.equal(desk.focus, "calculator");
+});
+test("a live conversation also brings Calculator back", async () => {
+  // Nobody typed a request there. Google sends the words, with a space first.
+  for (const [words, launches] of [
+    [" Open Calculator and add 2 and 3.", 0],
+    [" Open another Calculator.", 1],
+    [undefined, 1],
+  ]) {
+    const desk = desktop("win32", { words });
+    let reused = 0,
+      launched = 0;
+    desk.driver.reuseCalculator = () => {
+      reused++;
+      return (desk.focus = "calculator");
+    };
+    desk.onLaunch = () => {
+      launched++;
+      desk.focus = "new window";
+    };
+    await desk.act([{ action: "open", text: "calculator" }, press]);
+    assert.deepEqual([reused, launched], [1 - launches, launches], words);
+    if (!launches) assert.deepEqual(desk.keys, [], words);
+  }
 });
 test("an explicit request for another Calculator window still launches one", async () => {
   const desk = desktop("win32");

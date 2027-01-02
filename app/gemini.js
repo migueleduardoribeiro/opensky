@@ -357,6 +357,10 @@ class Gemini {
       if (this.loud >= 4) this.barge();
     }
   }
+  // What they asked for, typed or as Google heard it so far.
+  get words() {
+    return this.turn?.words;
+  }
   begin() {
     this.turn?.controller.abort();
     // Google gives out no new handle during a request. After a pause, this one
